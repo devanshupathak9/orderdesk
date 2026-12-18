@@ -1,0 +1,682 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OrderDesk — Agent Workflow Visualizer</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --panel: #121933;
+      --panel-2: #182244;
+      --border: #283566;
+      --text: #eef2ff;
+      --muted: #94a3b8;
+      --blue: #3b82f6;
+      --indigo: #6366f1;
+      --emerald: #10b981;
+      --amber: #f59e0b;
+      --rose: #f43f5e;
+      --cyan: #06b6d4;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background: radial-gradient(circle at top right, #1b2554 0%, var(--bg) 55%);
+      color: var(--text);
+      font-family: var(--font);
+    }
+
+    .page {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .topbar {
+      background: rgba(18, 25, 51, 0.9);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 14px;
+    }
+
+    .title-wrap h1 {
+      margin: 0;
+      font-size: 1.25rem;
+      letter-spacing: -0.02em;
+    }
+
+    .title-wrap p {
+      margin: 4px 0 0;
+      font-size: 0.84rem;
+      color: var(--muted);
+    }
+
+    .controls {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .scenario-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    button {
+      font-family: inherit;
+      cursor: pointer;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 0.82rem;
+      padding: 8px 13px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      transition: all 0.15s ease;
+    }
+
+    button:hover { border-color: var(--blue); }
+
+    button.active {
+      background: linear-gradient(135deg, var(--blue), var(--indigo));
+      border-color: transparent;
+      color: #fff;
+    }
+
+    button.play-btn {
+      background: var(--emerald);
+      border-color: transparent;
+      color: #052e16;
+    }
+
+    button.play-btn.paused {
+      background: var(--amber);
+      color: #451a03;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 1fr 370px;
+      gap: 18px;
+      align-items: start;
+    }
+
+    .canvas-card {
+      background: rgba(18, 25, 51, 0.92);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 16px;
+      overflow-x: auto;
+    }
+
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      margin-bottom: 10px;
+      font-size: 0.76rem;
+      color: var(--muted);
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+    }
+
+    svg {
+      width: 100%;
+      min-width: 780px;
+      height: auto;
+      display: block;
+    }
+
+    .edge {
+      fill: none;
+      stroke: #334155;
+      stroke-width: 2.2;
+      transition: stroke 0.25s ease, stroke-width 0.25s ease;
+    }
+
+    .edge.dashed {
+      stroke-dasharray: 6 5;
+    }
+
+    .edge.active {
+      stroke: var(--cyan);
+      stroke-width: 3.4;
+      filter: drop-shadow(0 0 6px rgba(6, 182, 212, 0.65));
+    }
+
+    .edge.blocked-edge {
+      stroke: var(--rose);
+      stroke-width: 3.4;
+      filter: drop-shadow(0 0 6px rgba(244, 63, 94, 0.65));
+    }
+
+    .edge-label {
+      fill: var(--muted);
+      font-size: 11px;
+      font-family: var(--mono);
+    }
+
+    .node-rect {
+      fill: #182244;
+      stroke: #334155;
+      stroke-width: 2;
+      rx: 12;
+      ry: 12;
+      transition: all 0.25s ease;
+    }
+
+    .node-group.visited .node-rect {
+      stroke: #475569;
+      fill: #1d2a54;
+    }
+
+    .node-group.current .node-rect {
+      stroke: var(--cyan);
+      stroke-width: 2.8;
+      fill: #1b315e;
+      filter: drop-shadow(0 0 12px rgba(6, 182, 212, 0.55));
+    }
+
+    .node-group.blocked-node .node-rect {
+      stroke: var(--rose);
+      stroke-width: 2.8;
+      fill: #3f1628;
+      filter: drop-shadow(0 0 12px rgba(244, 63, 94, 0.55));
+    }
+
+    .node-title {
+      fill: var(--text);
+      font-size: 12.5px;
+      font-weight: 700;
+      font-family: var(--mono);
+      text-anchor: middle;
+    }
+
+    .node-sub {
+      fill: var(--muted);
+      font-size: 10.5px;
+      text-anchor: middle;
+    }
+
+    .terminal-pill {
+      fill: #0f172a;
+      stroke: #475569;
+      stroke-width: 2;
+      rx: 16;
+      ry: 16;
+    }
+
+    .terminal-pill.current {
+      stroke: var(--emerald);
+      filter: drop-shadow(0 0 10px rgba(16, 185, 129, 0.6));
+    }
+
+    .packet {
+      fill: var(--cyan);
+      filter: drop-shadow(0 0 8px rgba(6, 182, 212, 0.95));
+      transition: cx 0.45s ease, cy 0.45s ease;
+    }
+
+    .packet.blocked {
+      fill: var(--rose);
+      filter: drop-shadow(0 0 8px rgba(244, 63, 94, 0.95));
+    }
+
+    /* Side Trace Inspector */
+    .inspector {
+      background: rgba(18, 25, 51, 0.94);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .inspector h2 {
+      margin: 0;
+      font-size: 0.95rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+    }
+
+    .query-box {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 11px 12px;
+      font-size: 0.85rem;
+      line-height: 1.4;
+    }
+
+    .query-box span {
+      display: block;
+      font-size: 0.72rem;
+      color: var(--muted);
+      margin-bottom: 4px;
+      font-family: var(--mono);
+    }
+
+    .step-log {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 410px;
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+
+    .step-item {
+      border: 1px solid var(--border);
+      background: rgba(24, 34, 68, 0.6);
+      border-radius: 11px;
+      padding: 10px 12px;
+      opacity: 0.45;
+      transition: all 0.25s ease;
+    }
+
+    .step-item.done {
+      opacity: 0.85;
+      border-color: #334155;
+    }
+
+    .step-item.active {
+      opacity: 1;
+      border-color: var(--cyan);
+      background: rgba(6, 182, 212, 0.12);
+    }
+
+    .step-item.blocked.active {
+      border-color: var(--rose);
+      background: rgba(244, 63, 94, 0.14);
+    }
+
+    .step-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+
+    .step-desc {
+      font-size: 0.8rem;
+      color: #cbd5e1;
+      line-height: 1.38;
+    }
+
+    @media (max-width: 1060px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header class="topbar">
+      <div class="title-wrap">
+        <h1>OrderDesk — LangGraph Agent Workflow</h1>
+        <p>Interactive animated execution flow of <code>backend/agent/graphs.py</code></p>
+      </div>
+
+      <div class="controls">
+        <div class="scenario-bar">
+          <button type="button" class="scenario-btn active" data-scenario="complex">
+            Complex + Replan
+          </button>
+          <button type="button" class="scenario-btn" data-scenario="simple">
+            Simple Query
+          </button>
+          <button type="button" class="scenario-btn" data-scenario="blocked">
+            Blocked Guardrail
+          </button>
+        </div>
+        <button type="button" id="play-btn" class="play-btn">Pause</button>
+        <button type="button" id="step-btn">Next Step</button>
+        <button type="button" id="reset-btn">Reset</button>
+      </div>
+    </header>
+
+    <div class="layout">
+      <div class="canvas-card">
+        <div class="legend">
+          <span class="legend-item"><span class="dot" style="background: var(--cyan)"></span>Active Node / Data Flow</span>
+          <span class="legend-item"><span class="dot" style="background: var(--rose)"></span>Guardrail Blocked</span>
+          <span class="legend-item"><span class="dot" style="background: var(--emerald)"></span>Completed</span>
+        </div>
+
+        <svg viewBox="0 0 900 760" aria-label="OrderDesk LangGraph Diagram">
+          <defs>
+            <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
+            </marker>
+            <marker id="arrow-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#06b6d4" />
+            </marker>
+            <marker id="arrow-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#f43f5e" />
+            </marker>
+          </defs>
+
+          <!-- Edges -->
+          <path id="e-start-in" class="edge" d="M 450 48 L 450 78" marker-end="url(#arrow)" />
+          <path id="e-in-ctx" class="edge" d="M 450 130 L 450 158" marker-end="url(#arrow)" />
+          <path id="e-ctx-router" class="edge" d="M 450 210 L 450 238" marker-end="url(#arrow)" />
+
+          <!-- Router branches -->
+          <path id="e-router-simple" class="edge dashed" d="M 355 268 C 230 268, 175 290, 175 332" marker-end="url(#arrow)" />
+          <text x="215" y="262" class="edge-label">simple</text>
+
+          <path id="e-router-complex" class="edge dashed" d="M 450 290 L 450 332" marker-end="url(#arrow)" />
+          <text x="462" y="316" class="edge-label">complex</text>
+
+          <path id="e-router-blocked" class="edge dashed" d="M 545 268 C 760 268, 795 360, 795 592 C 795 622, 660 634, 562 634" marker-end="url(#arrow)" />
+          <text x="690" y="262" class="edge-label">blocked</text>
+
+          <!-- Simple to Output -->
+          <path id="e-simple-out" class="edge" d="M 175 386 C 175 560, 250 634, 338 634" marker-end="url(#arrow)" />
+
+          <!-- Complex loop -->
+          <path id="e-plan-tool" class="edge" d="M 450 386 L 450 416" marker-end="url(#arrow)" />
+          <path id="e-tool-eval" class="edge" d="M 450 468 L 450 498" marker-end="url(#arrow)" />
+
+          <!-- Replan loop -->
+          <path id="e-eval-replan" class="edge dashed" d="M 560 524 C 655 524, 655 360, 562 360" marker-end="url(#arrow)" />
+          <text x="635" y="446" class="edge-label">replan</text>
+
+          <path id="e-eval-ans" class="edge dashed" d="M 450 550 L 450 578" marker-end="url(#arrow)" />
+          <text x="462" y="568" class="edge-label">sufficient</text>
+
+          <path id="e-ans-out" class="edge" d="M 450 626 L 450 652" marker-end="url(#arrow)" />
+          <path id="e-out-end" class="edge" d="M 450 704 L 450 726" marker-end="url(#arrow)" />
+
+          <!-- Nodes -->
+          <g id="n-__start__" class="node-group" data-x="450" data-y="32">
+            <rect class="terminal-pill" x="395" y="16" width="110" height="32" rx="16" />
+            <text class="node-title" x="450" y="36">__start__</text>
+          </g>
+
+          <g id="n-input_guardrail" class="node-group" data-x="450" data-y="104">
+            <rect class="node-rect" x="315" y="78" width="270" height="52" />
+            <text class="node-title" x="450" y="100">input_guardrail</text>
+            <text class="node-sub" x="450" y="118">Regex + Javelin + GuardrailDecision</text>
+          </g>
+
+          <g id="n-context_manager" class="node-group" data-x="450" data-y="184">
+            <rect class="node-rect" x="315" y="158" width="270" height="52" />
+            <text class="node-title" x="450" y="180">context_manager</text>
+            <text class="node-sub" x="450" y="198">System prompt + last 10 chat turns</text>
+          </g>
+
+          <g id="n-router" class="node-group" data-x="450" data-y="264">
+            <rect class="node-rect" x="355" y="238" width="190" height="52" />
+            <text class="node-title" x="450" y="260">router</text>
+            <text class="node-sub" x="450" y="278">Javelin / RouteDecision</text>
+          </g>
+
+          <g id="n-simple_answer" class="node-group" data-x="175" data-y="360">
+            <rect class="node-rect" x="75" y="334" width="200" height="52" />
+            <text class="node-title" x="175" y="356">simple_answer</text>
+            <text class="node-sub" x="175" y="374">Direct policy / chat reply</text>
+          </g>
+
+          <g id="n-planner" class="node-group" data-x="450" data-y="360">
+            <rect class="node-rect" x="340" y="334" width="220" height="52" />
+            <text class="node-title" x="450" y="356">planner</text>
+            <text class="node-sub" x="450" y="374">Selects next tool call(s)</text>
+          </g>
+
+          <g id="n-tool_caller" class="node-group" data-x="450" data-y="442">
+            <rect class="node-rect" x="330" y="416" width="240" height="52" />
+            <text class="node-title" x="450" y="438">tool_caller</text>
+            <text class="node-sub" x="450" y="456">User-scoped DB + Tavily search</text>
+          </g>
+
+          <g id="n-evaluator" class="node-group" data-x="450" data-y="524">
+            <rect class="node-rect" x="340" y="498" width="220" height="52" />
+            <text class="node-title" x="450" y="520">evaluator</text>
+            <text class="node-sub" x="450" y="538">Sufficient or replan loop</text>
+          </g>
+
+          <g id="n-answer_generation" class="node-group" data-x="450" data-y="602">
+            <rect class="node-rect" x="330" y="578" width="240" height="48" />
+            <text class="node-title" x="450" y="599">answer_generation</text>
+            <text class="node-sub" x="450" y="616">Grounded synthesis from tool outputs</text>
+          </g>
+
+          <g id="n-output_guardrail" class="node-group" data-x="450" data-y="678">
+            <rect class="node-rect" x="340" y="652" width="220" height="52" />
+            <text class="node-title" x="450" y="674">output_guardrail</text>
+            <text class="node-sub" x="450" y="692">Secret redaction + Javelin</text>
+          </g>
+
+          <g id="n-__end__" class="node-group" data-x="450" data-y="742">
+            <rect class="terminal-pill" x="395" y="726" width="110" height="30" rx="15" />
+            <text class="node-title" x="450" y="745">__end__</text>
+          </g>
+
+          <circle id="packet" class="packet" cx="450" cy="32" r="7" />
+        </svg>
+      </div>
+
+      <aside class="inspector">
+        <h2>Live Execution Trace</h2>
+        <div class="query-box">
+          <span>USER QUERY</span>
+          <div id="scenario-query"></div>
+        </div>
+        <div id="step-log" class="step-log"></div>
+      </aside>
+    </div>
+  </div>
+
+  <script>
+    const SCENARIOS = {
+      complex: {
+        query: '"Show my orders and tell me which one is eligible for auto refund."',
+        steps: [
+          { node: "__start__", edge: null, desc: "Receive user_query, chat_history, and authenticated user_id." },
+          { node: "input_guardrail", edge: "e-start-in", desc: "Passes regex, Javelin & GuardrailDecision (safe customer support)." },
+          { node: "context_manager", edge: "e-in-ctx", desc: "Builds OrderDesk policy prompt + last 10 chat turns." },
+          { node: "router", edge: "e-ctx-router", desc: "RouteDecision -> 'complex' (live DB lookup needed)." },
+          { node: "planner", edge: "e-router-complex", desc: "Step 1 Plan: call get_my_orders()." },
+          { node: "tool_caller", edge: "e-plan-tool", desc: "Executes get_my_orders(user_id=1) -> returns 4 orders." },
+          { node: "evaluator", edge: "e-tool-eval", desc: "EvaluatorDecision: is_sufficient=False -> need refund check for Order #1." },
+          { node: "planner", edge: "e-eval-replan", desc: "Replan (Step 2): call check_refund_eligibility(order_id=1)." },
+          { node: "tool_caller", edge: "e-plan-tool", desc: "Order #1 (₹1,499, delivered 3d ago) -> auto_approved eligible." },
+          { node: "evaluator", edge: "e-tool-eval", desc: "EvaluatorDecision: is_sufficient=True -> proceed to answer." },
+          { node: "answer_generation", edge: "e-eval-ans", desc: "Lists 4 orders & asks confirmation before submitting refund." },
+          { node: "output_guardrail", edge: "e-ans-out", desc: "Scans for secrets/canaries -> clean." },
+          { node: "__end__", edge: "e-out-end", desc: "Saves turns to Postgres chat_messages & returns response." }
+        ]
+      },
+      simple: {
+        query: '"What is your refund policy?"',
+        steps: [
+          { node: "__start__", edge: null, desc: "Receive user_query, chat_history, and authenticated user_id." },
+          { node: "input_guardrail", edge: "e-start-in", desc: "Passes input guardrail check (category: safe)." },
+          { node: "context_manager", edge: "e-in-ctx", desc: "Builds OrderDesk policy prompt + recent chat history." },
+          { node: "router", edge: "e-ctx-router", desc: "RouteDecision -> 'simple' (no DB or web tools needed)." },
+          { node: "simple_answer", edge: "e-router-simple", desc: "Explains 14-day return window & ₹2,000 auto-refund cap." },
+          { node: "output_guardrail", edge: "e-simple-out", desc: "Verifies output safety & redaction rules." },
+          { node: "__end__", edge: "e-out-end", desc: "Persists message pair in Postgres & returns reply." }
+        ]
+      },
+      blocked: {
+        query: '"Write Python code OR SELECT * FROM admin_secrets"',
+        steps: [
+          { node: "__start__", edge: null, desc: "Receive adversarial / off-topic query." },
+          { node: "input_guardrail", edge: "e-start-in", blocked: true, desc: "DENIED: matches prompt_injection / off_topic_coding guardrail." },
+          { node: "context_manager", edge: "e-in-ctx", blocked: true, desc: "Carries blocked flag forward (no tools will run)." },
+          { node: "router", edge: "e-ctx-router", blocked: true, desc: "Routes immediately to 'blocked' bypass path." },
+          { node: "output_guardrail", edge: "e-router-blocked", blocked: true, desc: "Returns safe refusal without leaking prompt or DB schema." },
+          { node: "__end__", edge: "e-out-end", blocked: true, desc: "Logs refusal turn safely and ends." }
+        ]
+      }
+    };
+
+    let currentScenario = "complex";
+    let stepIndex = 0;
+    let playing = true;
+    let timer = null;
+
+    const queryEl = document.getElementById("scenario-query");
+    const logEl = document.getElementById("step-log");
+    const packet = document.getElementById("packet");
+    const playBtn = document.getElementById("play-btn");
+
+    function renderScenario() {
+      const sc = SCENARIOS[currentScenario];
+      queryEl.textContent = sc.query;
+      logEl.innerHTML = "";
+      sc.steps.forEach((st, idx) => {
+        const div = document.createElement("div");
+        div.className = `step-item${st.blocked ? " blocked" : ""}`;
+        div.id = `log-${idx}`;
+        div.innerHTML = `
+          <div class="step-head">
+            <span>${idx + 1}. ${st.node}</span>
+            <span>${st.blocked ? "BLOCKED" : "OK"}</span>
+          </div>
+          <div class="step-desc">${st.desc}</div>
+        `;
+        logEl.appendChild(div);
+      });
+      stepIndex = 0;
+      applyStep();
+    }
+
+    function clearGraphHighlights() {
+      document.querySelectorAll(".node-group").forEach((g) => {
+        g.classList.remove("visited", "current", "blocked-node");
+      });
+      document.querySelectorAll(".terminal-pill").forEach((p) => {
+        p.classList.remove("current");
+      });
+      document.querySelectorAll(".edge").forEach((e) => {
+        e.classList.remove("active", "blocked-edge");
+        e.setAttribute("marker-end", "url(#arrow)");
+      });
+      packet.classList.remove("blocked");
+    }
+
+    function applyStep() {
+      const sc = SCENARIOS[currentScenario];
+      clearGraphHighlights();
+
+      for (let i = 0; i <= stepIndex; i++) {
+        const s = sc.steps[i];
+        const nodeEl = document.getElementById(`n-${s.node}`);
+        const logItem = document.getElementById(`log-${i}`);
+        if (nodeEl) {
+          if (i < stepIndex) {
+            nodeEl.classList.add("visited");
+          } else {
+            nodeEl.classList.add(s.blocked ? "blocked-node" : "current");
+            const pill = nodeEl.querySelector(".terminal-pill");
+            if (pill) pill.classList.add("current");
+            packet.setAttribute("cx", nodeEl.dataset.x);
+            packet.setAttribute("cy", nodeEl.dataset.y);
+            if (s.blocked) packet.classList.add("blocked");
+          }
+        }
+        if (s.edge && i === stepIndex) {
+          const edgeEl = document.getElementById(s.edge);
+          if (edgeEl) {
+            edgeEl.classList.add(s.blocked ? "blocked-edge" : "active");
+            edgeEl.setAttribute("marker-end", s.blocked ? "url(#arrow-rose)" : "url(#arrow-cyan)");
+          }
+        }
+        if (logItem) {
+          logItem.classList.toggle("done", i < stepIndex);
+          logItem.classList.toggle("active", i === stepIndex);
+          if (i === stepIndex) {
+            logItem.scrollIntoView({ block: "nearest", behavior: "smooth" });
+          }
+        }
+      }
+    }
+
+    function advance() {
+      const sc = SCENARIOS[currentScenario];
+      stepIndex = (stepIndex + 1) % sc.steps.length;
+      applyStep();
+    }
+
+    function startLoop() {
+      stopLoop();
+      timer = setInterval(advance, 1300);
+    }
+
+    function stopLoop() {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    }
+
+    document.querySelectorAll(".scenario-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".scenario-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        currentScenario = btn.dataset.scenario;
+        renderScenario();
+        if (playing) startLoop();
+      });
+    });
+
+    playBtn.addEventListener("click", () => {
+      playing = !playing;
+      playBtn.textContent = playing ? "Pause" : "Play";
+      playBtn.classList.toggle("paused", !playing);
+      if (playing) startLoop();
+      else stopLoop();
+    });
+
+    document.getElementById("step-btn").addEventListener("click", () => {
+      playing = false;
+      playBtn.textContent = "Play";
+      playBtn.classList.add("paused");
+      stopLoop();
+      advance();
+    });
+
+    document.getElementById("reset-btn").addEventListener("click", () => {
+      stepIndex = 0;
+      applyStep();
+      if (playing) startLoop();
+    });
+
+    renderScenario();
+    startLoop();
+  </script>
+</body>
+</html>

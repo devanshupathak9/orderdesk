@@ -1,0 +1,22 @@
+# --- Backend API ---
+fastapi[standard]
+uvicorn[standard]
+pydantic
+python-dotenv
+httpx
+sqlalchemy[asyncio]
+aiosqlite
+asyncpg
+bcrypt
+PyJWT
+
+# --- Agent / LLM SDKs (keep the one you use) ---
+langgraph
+openai
+google-genai
+
+# --- Web Search ---
+tavily-python
+
+# --- Notebook Prototyping ---
+ipykernel

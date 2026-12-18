@@ -1,0 +1,115 @@
+from datetime import datetime
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
+
+
+class RegisterUser(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=128)
+    full_name: str | None = Field(default=None, max_length=120)
+
+
+class LoginUser(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=1, max_length=128)
+
+
+class UserRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    email: EmailStr
+    full_name: str | None
+    is_active: bool
+    created_at: datetime
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+
+
+class ProductRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    price: int
+    quantity: int
+    return_window_days: int
+    created_at: datetime
+
+
+class OrderCreate(BaseModel):
+    product_id: int = Field(gt=0)
+    quantity: int = Field(default=1, ge=1, le=20)
+    payment_method: str = Field(default="upi", pattern="^(upi|card|cod)$")
+
+
+class OrderRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    user_id: int
+    product_id: int
+    quantity: int
+    total_amount: int
+    order_status: str
+    delivered_at: datetime | None
+    created_at: datetime
+
+
+class PaymentRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    order_id: int
+    user_id: int
+    amount: int
+    payment_method: str
+    payment_status: str
+    transaction_ref: str | None
+    created_at: datetime
+
+
+class RefundCreate(BaseModel):
+    order_id: int = Field(gt=0)
+    reason: str = Field(min_length=3, max_length=500)
+
+
+class RefundRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    order_id: int
+    user_id: int
+    amount: int
+    reason: str
+    status: str
+    created_at: datetime
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+    session_id: str | None = Field(default=None, max_length=64)
+
+
+class ChatMessageRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    role: str
+    content: str
+    created_at: datetime
+
+
+class ChatResponse(BaseModel):
+    reply: str
+    session_id: str
+    model: str
+    route: str | None = None
+    tools_used: list[str] = Field(default_factory=list)
+    blocked: bool = False
+
+
+class ChatResetRequest(BaseModel):
+    session_id: str = Field(min_length=1, max_length=64)

@@ -1,0 +1,16 @@
+{
+  "protect-env": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./scripts/block_env.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

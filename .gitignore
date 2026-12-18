@@ -1,0 +1,27 @@
+# Python & virtual environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Environment & local databases
+.env
+*.db
+*.sqlite
+*.sqlite3
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Node / React frontend
+node_modules/
+dist/
+.vite/
+npm-debug.log*
+
+# OS & editor files
+.DS_Store
+.vscode/
+.idea/
