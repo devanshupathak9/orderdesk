@@ -3,6 +3,8 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
 
+from ddgs import DDGS
+from openai import AsyncOpenAI
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from tavily import TavilyClient
@@ -388,34 +390,71 @@ async def submit_refund_request(
 
 
 async def search_public_info(query: str = "", **_kwargs: Any) -> dict[str, Any]:
-    """Sanitized public web search for product manuals, warranty info, or carrier notices."""
+    """Sanitized public web search (Tavily if configured, else keyless DDGS -> OpenAI web search)."""
     error = sanitize_search_query(query)
     if error:
         return {"error": error}
 
-    tavily_key = os.getenv("TAVILY_API_KEY", "").strip()
-    if not tavily_key:
-        return {
-            "warning": "TAVILY_API_KEY is not configured in backend/.env; web search is unavailable right now.",
-            "results": [],
-        }
-
     cleaned = query.strip()
-    try:
-        client = TavilyClient(api_key=tavily_key)
-        raw = client.search(query=cleaned, max_results=3)
-        snippets = []
-        for item in raw.get("results", [])[:3]:
-            snippets.append(
+    tavily_key = os.getenv("TAVILY_API_KEY", "").strip()
+    if tavily_key:
+        try:
+            client = TavilyClient(api_key=tavily_key)
+            raw = client.search(query=cleaned, max_results=3)
+            snippets = [
                 {
                     "title": str(item.get("title", "")),
                     "url": item.get("url", ""),
                     "untrusted_snippet": sanitize_web_snippet(item.get("content", "")),
                 }
+                for item in raw.get("results", [])[:3]
+            ]
+            return {"provider": "tavily", "query": cleaned, "results": snippets}
+        except Exception:
+            pass
+
+    # Keyless web search via DuckDuckGo/Bing/Yahoo HTML backends
+    for backend_name in ("html", "bing", "yahoo"):
+        try:
+            raw_items = list(DDGS().text(cleaned, max_results=3, backend=backend_name))
+            if raw_items:
+                snippets = [
+                    {
+                        "title": str(item.get("title", "")),
+                        "url": str(item.get("href", "")),
+                        "untrusted_snippet": sanitize_web_snippet(item.get("body", "")),
+                    }
+                    for item in raw_items[:3]
+                ]
+                return {"provider": f"ddgs/{backend_name}", "query": cleaned, "results": snippets}
+        except Exception:
+            continue
+
+    # Fallback: OpenAI built-in web_search_preview using existing OPENAI_API_KEY
+    openai_key = os.getenv("OPENAI_API_KEY", "").strip()
+    if openai_key:
+        try:
+            oai = AsyncOpenAI(api_key=openai_key)
+            resp = await oai.responses.create(
+                model="gpt-4o-mini",
+                tools=[{"type": "web_search_preview"}],
+                input=f"Summarize public factual info (no assumptions) for: {cleaned}",
             )
-        return {"query": cleaned, "results": snippets}
-    except Exception as exc:
-        return {"error": f"Web search failed: {exc}"}
+            return {
+                "provider": "openai_web_search",
+                "query": cleaned,
+                "results": [
+                    {
+                        "title": "Web Search Summary",
+                        "url": "",
+                        "untrusted_snippet": sanitize_web_snippet(resp.output_text, max_len=600),
+                    }
+                ],
+            }
+        except Exception as exc:
+            return {"error": f"Web search failed: {exc}"}
+
+    return {"error": "No web search provider succeeded."}
 
 
 TOOL_REGISTRY = {

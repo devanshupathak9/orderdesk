@@ -18,6 +18,7 @@ typesafe-sdk
 queryrail
 
 # --- Web Search ---
+ddgs
 tavily-python
 
 # --- Notebook Prototyping ---
