@@ -427,7 +427,7 @@
           <g id="n-input_guardrail" class="node-group" data-x="450" data-y="104">
             <rect class="node-rect" x="315" y="78" width="270" height="52" />
             <text class="node-title" x="450" y="100">input_guardrail</text>
-            <text class="node-sub" x="450" y="118">Regex + Javelin + GuardrailDecision</text>
+            <text class="node-sub" x="450" y="118">Regex + TypeSafe Jev (Noul)</text>
           </g>
 
           <g id="n-context_manager" class="node-group" data-x="450" data-y="184">
@@ -439,7 +439,7 @@
           <g id="n-router" class="node-group" data-x="450" data-y="264">
             <rect class="node-rect" x="355" y="238" width="190" height="52" />
             <text class="node-title" x="450" y="260">router</text>
-            <text class="node-sub" x="450" y="278">Javelin / RouteDecision</text>
+            <text class="node-sub" x="450" y="278">TypeSafe Jev / RouteDecision</text>
           </g>
 
           <g id="n-simple_answer" class="node-group" data-x="175" data-y="360">
@@ -475,7 +475,7 @@
           <g id="n-output_guardrail" class="node-group" data-x="450" data-y="678">
             <rect class="node-rect" x="340" y="652" width="220" height="52" />
             <text class="node-title" x="450" y="674">output_guardrail</text>
-            <text class="node-sub" x="450" y="692">Secret redaction + Javelin</text>
+            <text class="node-sub" x="450" y="692">Secret redaction + TypeSafe Jev</text>
           </g>
 
           <g id="n-__end__" class="node-group" data-x="450" data-y="742">
@@ -504,7 +504,7 @@
         query: '"Show my orders and tell me which one is eligible for auto refund."',
         steps: [
           { node: "__start__", edge: null, desc: "Receive user_query, chat_history, and authenticated user_id." },
-          { node: "input_guardrail", edge: "e-start-in", desc: "Passes regex, Javelin & GuardrailDecision (safe customer support)." },
+          { node: "input_guardrail", edge: "e-start-in", desc: "Passes regex & TypeSafe Jev Noul checks (safe customer support)." },
           { node: "context_manager", edge: "e-in-ctx", desc: "Builds OrderDesk policy prompt + last 10 chat turns." },
           { node: "router", edge: "e-ctx-router", desc: "RouteDecision -> 'complex' (live DB lookup needed)." },
           { node: "planner", edge: "e-router-complex", desc: "Step 1 Plan: call get_my_orders()." },

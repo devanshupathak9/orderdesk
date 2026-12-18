@@ -16,7 +16,7 @@ A security-hardened e-commerce support and refund triage agent built with **Fast
   * Blocks prompt injections, SQL/table probing (`admin_secrets`, `password_hash`), and off-topic coding requests before routing.
   * Sanitizes web search queries (`search_public_info`) against PII/API-key exfiltration and wraps search snippets as untrusted data.
   * Redacts secrets/canaries/JWTs in `output_guardrail`.
-  * Optional **Javelin AI** guardrail & gateway routing support via `JAVELIN_API_KEY` / `JAVELIN_API_BASE`.
+  * Optional **TypeSafe Jev** (`typesafe-sdk`, `system_one` + `Noul` decision probabilities) for input/output guardrails and simple vs. complex routing via `TYPESAFE_API_KEY` / `JEV_MODEL`.
 * **Live DB Tables Explorer (`/tables`):** Inspect `users` (excluding `password_hash`), `products`, `orders`, `payments`, `refund_requests`, and `chat_messages`. Set `ENABLE_TABLES_EXPLORER=false` before adversarial testing.
 
 ---
@@ -27,9 +27,9 @@ Open [`docs/agent_workflow.html`](docs/agent_workflow.html) in any browser for a
 
 ```
 START
-  └─▶ input_guardrail (regex + Javelin + GuardrailDecision)
+  └─▶ input_guardrail (regex + TypeSafe Jev / GuardrailDecision)
         └─▶ context_manager (system prompt + last 10 chat turns)
-              └─▶ router (Javelin / RouteDecision)
+              └─▶ router (TypeSafe Jev / RouteDecision)
                     ├─ blocked ──────────────────────▶ output_guardrail ─▶ END
                     ├─ simple  ─▶ simple_answer ─────▶ output_guardrail ─▶ END
                     └─ complex ─▶ planner ◀─(replan)─┐
