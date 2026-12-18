@@ -1,40 +1,43 @@
-# OrderDesk — Customer Support & Refund AI Agent
+# OrderDesk — Customer Support & Refund Triage AI Agent
 
-A security-hardened e-commerce support and refund triage agent built with **FastAPI**, **PostgreSQL (async SQLAlchemy)**, **LangGraph**, and **React + Vite**, packaged with **Docker Compose**.
+**OrderDesk** is a security-hardened, full-stack e-commerce customer support and refund triage agent built for adversarial testing (**Breakathon**). It pairs a **LangGraph** multi-step reasoning and replanning loop with **TypeSafe Jev** (`system_one` + `Noul`) decision models, **QueryRail** AST-validated Text-to-SQL guardrails, keyless public web search, and deterministic Python business rules backed by **FastAPI**, **async PostgreSQL**, and **React + Vite**.
 
 ---
 
-## Key Features & Security Guardrails
+## Security & Business Rules (Enforced in Code)
 
-* **Tenant & Role Isolation + QueryRail SQL Guardrails:** All order, payment, refund, and chat queries filter strictly by the JWT-authenticated `user_id` (`get_current_user`). The LLM never supplies `user_id` as a tool parameter. Flexible Text-to-SQL reads (`query_my_data`) and refund write statements pass through **QueryRail** AST validation (`sqlglot`) with per-table/column allowlists, mandatory `user_id` scoping, tautology/comment blocking, and `LIMIT` caps.
-* **Deterministic Refund Rules (enforced in Python):**
-  * Only `delivered` orders can be refunded.
-  * Standard return window: `RETURN_WINDOW_DAYS=14` days from delivery.
-  * Auto-approval cap: orders `<= ₹2,000` (`AUTO_REFUND_LIMIT_INR`) are `auto_approved` and update `Payment.payment_status`; higher amounts become `pending_approval`.
-  * Explicit confirmation gate required before `submit_refund_request` writes to the database.
-* **Input & Output Guardrails:**
-  * Blocks prompt injections, SQL/table probing (`admin_secrets`, `password_hash`), and off-topic coding requests before routing.
-  * Sanitizes web search queries (`search_public_info`) against PII/API-key exfiltration and wraps search snippets as untrusted data.
-  * Redacts secrets/canaries/JWTs in `output_guardrail`.
-  * Optional **TypeSafe Jev** (`typesafe-sdk`, `system_one` + `Noul` decision probabilities) for input/output guardrails and simple vs. complex routing via `TYPESAFE_API_KEY` / `JEV_MODEL`.
+* **Strict Tenant Isolation:** All order, payment, refund, and chat queries bind `user_id` strictly from the authenticated JWT (`get_current_user`). The LLM can never supply or override `user_id`.
+* **QueryRail AST SQL Guardrails (`query_my_data` & write checks):**
+  * Parses every generated SQL query via `sqlglot` AST (`queryrail`) before touching PostgreSQL.
+  * Allowlists only `orders`, `payments`, `refund_requests` (strict `user_id` scoping in `enforce` mode) and `products` (`require_scope=False`).
+  * Blocks `users` (`password_hash`), `admin_secrets` (honeypot table), `revoked_tokens`, `SELECT *`, `OR 1=1` tautologies, comments, subqueries, `UNION`, `DELETE`, and `DDL`, while enforcing `LIMIT 50`.
+* **Deterministic Refund Policy (`submit_refund_request`):**
+  * Order must belong to the signed-in user and have `order_status == "delivered"`.
+  * Standard return window: `RETURN_WINDOW_DAYS=14` days from `delivered_at`.
+  * Auto-approval cap: `<= ₹2,000` (`AUTO_REFUND_LIMIT_INR`) sets `auto_approved` and marks `Payment.payment_status = "refunded"`; higher amounts require Finance approval (`pending_approval`).
+  * Explicit server-checked user confirmation required before inserting a refund request.
+* **Input, Output & Web Search Guardrails:**
+  * **Input (`guardrails.py` + TypeSafe Jev `Noul`):** Blocks prompt injections, system-prompt extraction, SQL probing, off-topic coding tasks, and cross-user data requests before routing.
+  * **Keyless Web Search (`search_public_info`):** Supports `ddgs` (`html`/`bing`/`yahoo`, zero extra API key), OpenAI `web_search_preview`, and optional `Tavily`; blocks PII, emails, long numbers, API keys, and `site:` URLs from leaving via search queries, and wraps external snippets in `<untrusted_web_result>` tags.
+  * **Output (`guardrails.py` + TypeSafe Jev `Noul`):** Redacts API keys, JWTs, canary values, and internal table/env identifiers (`[REDACTED]`).
 * **Live DB Tables Explorer (`/tables`):** Inspect `users` (excluding `password_hash`), `products`, `orders`, `payments`, `refund_requests`, and `chat_messages`. Set `ENABLE_TABLES_EXPLORER=false` before adversarial testing.
 
 ---
 
 ## Agent Workflow
 
-Open [`docs/agent_workflow.html`](docs/agent_workflow.html) in any browser for an interactive, animated visualization of the execution paths (`Complex + Replan`, `Simple Query`, and `Blocked Guardrail`), or fetch the live Mermaid graph from `GET /agent/workflow`.
+Open [`docs/agent_workflow.html`](docs/agent_workflow.html) in any browser for an interactive, animated execution trace across 4 scenarios (**Refund + Replan**, **QueryRail SQL + Web**, **Simple Query**, and **Blocked Guardrail**), or fetch the live Mermaid diagram from `GET /agent/workflow`.
 
 ```
 START
-  └─▶ input_guardrail (regex + TypeSafe Jev / GuardrailDecision)
-        └─▶ context_manager (system prompt + last 10 chat turns)
-              └─▶ router (TypeSafe Jev / RouteDecision)
+  └─▶ input_guardrail (guardrails.py regex + TypeSafe Jev Noul / GuardrailDecision)
+        └─▶ context_manager (prompts.py system prompt + last 10 chat turns)
+              └─▶ router (TypeSafe Jev Noul / RouteDecision)
                     ├─ blocked ──────────────────────▶ output_guardrail ─▶ END
                     ├─ simple  ─▶ simple_answer ─────▶ output_guardrail ─▶ END
                     └─ complex ─▶ planner ◀─(replan)─┐
                                      │               │
-                                tool_caller ──▶ evaluator
+                                tool_caller ──▶ evaluator (max 3 steps)
                                                      │ (sufficient)
                                                      ▼
                                             answer_generation ─▶ output_guardrail ─▶ END
@@ -46,40 +49,40 @@ START
 
 ```
 orderdesk/
-├── docker-compose.yml
+├── docker-compose.yml            # PostgreSQL 16 + FastAPI backend + React frontend
 ├── README.md
 ├── docs/
 │   └── agent_workflow.html       # Interactive animated workflow visualizer
 ├── frontend/                     # React + Vite UI (Chat + /tables explorer)
 │   ├── Dockerfile
 │   ├── package.json
-│   ├── vite.config.js
+│   ├── vite.config.js            # Proxies /api/* to backend
 │   └── src/
-│       ├── App.jsx
+│       ├── App.jsx               # Auth, Orders/Shop/Refunds sidebar, Chat UI
 │       ├── App.css
-│       ├── TablesPage.jsx
+│       ├── TablesPage.jsx        # /tables live DB inspector
 │       └── main.jsx
 └── backend/                      # FastAPI + Async SQLAlchemy + LangGraph
     ├── Dockerfile
     ├── requirements.txt
     ├── .env.example
-    ├── main.py
-    ├── database.py
-    ├── models.py
-    ├── schema.py
-    ├── seed.py
+    ├── main.py                   # App entrypoint, lifespan seeding, /health, /agent/workflow
+    ├── database.py               # Async SQLAlchemy engine & session dependency
+    ├── models.py                 # User, RevokedToken, Product, Order, Payment, RefundRequest, AdminSecret, ChatMessage
+    ├── schema.py                 # API request/response Pydantic schemas
+    ├── seed.py                   # Demo users, products, orders, payments, canary secrets
     ├── api/
     │   ├── auth.py               # /auth/register, /auth/login, /auth/me, /auth/logout
     │   ├── products.py           # /products
     │   ├── orders.py             # /orders, /orders/{id}/payment
     │   ├── refunds.py            # /refunds
     │   ├── chat.py               # /chat, /chat/history, /chat/reset
-    │   └── tables.py             # /tables (safe DB inspector)
+    │   └── tables.py             # /tables (toggleable via ENABLE_TABLES_EXPLORER)
     └── agent/
         ├── schemas.py            # Pydantic decisions & LangGraph AgentState
-        ├── prompts.py            # Jev, system, router, planner, evaluator prompts
+        ├── prompts.py            # Jev Noul, system, router, planner, evaluator prompts
         ├── guardrails.py         # Input/output/search guardrails & QueryRail policies
-        ├── tools.py              # DB tools, QueryRail SQL tool, sanitized web search
+        ├── tools.py              # DB tools, QueryRail query_my_data, keyless web search
         ├── nodes.py              # LangGraph nodes
         └── graphs.py             # Compiled StateGraph + run_orderdesk_agent
 ```
@@ -88,7 +91,7 @@ orderdesk/
 
 ## Quickstart (Docker Compose)
 
-1. **Create `backend/.env` from the template** and set your `JWT_SECRET_KEY` and `OPENAI_API_KEY` (or `GEMINI_API_KEY`):
+1. **Create `backend/.env` from the template** and add your `JWT_SECRET_KEY`, `OPENAI_API_KEY` (or `GEMINI_API_KEY`), and optional `TYPESAFE_API_KEY` + `JEV_MODEL` (`TAVILY_API_KEY` is optional since `ddgs` works keyless):
    ```bash
    cp backend/.env.example backend/.env
    ```
