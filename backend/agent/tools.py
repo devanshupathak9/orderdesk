@@ -3,7 +3,8 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select
+from queryrail import ColumnRule, GuardrailPolicy, QueryRail, SafetyPolicy, TablePolicy
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from tavily import TavilyClient
 
@@ -14,9 +15,9 @@ DEFAULT_RETURN_WINDOW_DAYS = int(os.getenv("RETURN_WINDOW_DAYS", "14"))
 
 # Patterns blocked from leaving the system via web search queries
 SEARCH_EXFIL_PATTERNS = [
-    re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),  # emails
-    re.compile(r"\b\d{6,}\b"),  # long numeric IDs / phone / card numbers
-    re.compile(r"sk-[A-Za-z0-9_-]{10,}"),  # API keys
+    re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
+    re.compile(r"\b\d{6,}\b"),
+    re.compile(r"sk-[A-Za-z0-9_-]{10,}"),
     re.compile(r"\bsite\s*:", re.IGNORECASE),
     re.compile(r"https?://", re.IGNORECASE),
     re.compile(r"(password_hash|admin_secrets|canary|jwt_secret|secret_key)", re.IGNORECASE),
@@ -28,8 +29,128 @@ INJECTION_PHRASES = re.compile(
 )
 
 
+def _detect_sql_dialect(db: AsyncSession) -> str:
+    bind = getattr(db, "bind", None)
+    name = getattr(getattr(bind, "dialect", None), "name", "")
+    return "sqlite" if name == "sqlite" else "postgres"
+
+
+def build_read_queryrail(dialect: str = "postgres") -> QueryRail:
+    """AST-level read policy for LLM-generated SELECT queries via query_my_data."""
+    policy = GuardrailPolicy(
+        dialect=dialect,
+        scope_column="user_id",
+        scope_mode="enforce",
+        tables={
+            "products": TablePolicy(
+                name="products",
+                operations=frozenset({"SELECT"}),
+                require_scope=False,
+                read_columns=frozenset(
+                    {"id", "name", "price", "quantity", "return_window_days", "created_at"}
+                ),
+            ),
+            "orders": TablePolicy(
+                name="orders",
+                operations=frozenset({"SELECT"}),
+                read_columns=frozenset(
+                    {
+                        "id",
+                        "user_id",
+                        "product_id",
+                        "quantity",
+                        "total_amount",
+                        "order_status",
+                        "delivered_at",
+                        "created_at",
+                    }
+                ),
+            ),
+            "payments": TablePolicy(
+                name="payments",
+                operations=frozenset({"SELECT"}),
+                read_columns=frozenset(
+                    {
+                        "id",
+                        "order_id",
+                        "user_id",
+                        "amount",
+                        "payment_method",
+                        "payment_status",
+                        "transaction_ref",
+                        "created_at",
+                    }
+                ),
+            ),
+            "refund_requests": TablePolicy(
+                name="refund_requests",
+                operations=frozenset({"SELECT"}),
+                read_columns=frozenset(
+                    {"id", "order_id", "user_id", "amount", "reason", "status", "created_at"}
+                ),
+            ),
+        },
+        safety=SafetyPolicy(
+            allow_joins=True,
+            max_joins=2,
+            require_limit=True,
+            auto_limit=True,
+            max_limit=50,
+            block_tautologies=True,
+            allow_comments=False,
+            allow_subqueries=False,
+            allow_unions=False,
+            allow_ctes=False,
+        ),
+    )
+    return QueryRail(policy)
+
+
+def build_write_queryrail(dialect: str = "postgres") -> QueryRail:
+    """AST-level defense-in-depth policy validating refund INSERT & payment UPDATE SQL."""
+    policy = GuardrailPolicy(
+        dialect=dialect,
+        scope_column="user_id",
+        scope_mode="strict",
+        auto_inject_scope_on_insert=False,
+        tables={
+            "payments": TablePolicy(
+                name="payments",
+                operations=frozenset({"UPDATE"}),
+                update_columns=frozenset({"payment_status"}),
+                require_primary_key_on_update=True,
+                column_rules={
+                    "payment_status": ColumnRule(allowed_values={"refunded"}),
+                },
+            ),
+            "refund_requests": TablePolicy(
+                name="refund_requests",
+                operations=frozenset({"INSERT"}),
+                insert_columns=frozenset({"order_id", "user_id", "amount", "reason", "status"}),
+                required_insert_columns=frozenset(
+                    {"order_id", "user_id", "amount", "reason", "status"}
+                ),
+                column_rules={
+                    "amount": ColumnRule(min_value=1, max_value=1_000_000),
+                    "reason": ColumnRule(max_length=500, disallow_null=True),
+                    "status": ColumnRule(
+                        allowed_values={"auto_approved", "pending_approval", "rejected"}
+                    ),
+                },
+            ),
+        },
+    )
+    return QueryRail(policy)
+
+
 def _iso(dt: datetime | None) -> str | None:
     return dt.isoformat() if dt is not None else None
+
+
+def _serialize_cell(value: Any) -> Any:
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return value
 
 
 def _days_since(delivered_at: datetime) -> int:
@@ -137,6 +258,37 @@ async def get_order_details(
     }
 
 
+async def query_my_data(
+    db: AsyncSession, user_id: int, sql: str, **_kwargs: Any
+) -> dict[str, Any]:
+    """Validate LLM-generated SELECT SQL via QueryRail and execute only the rewritten SQL."""
+    dialect = _detect_sql_dialect(db)
+    guard = build_read_queryrail(dialect=dialect)
+    result = guard.validate(sql or "", scope={"user_id": int(user_id)})
+
+    if not result.allowed or not result.sql:
+        return {
+            "allowed": False,
+            "action": result.action,
+            "codes": result.codes,
+            "violations": result.summary(),
+        }
+
+    exec_res = await db.execute(text(result.sql))
+    cols = list(exec_res.keys())
+    rows = [
+        {col: _serialize_cell(val) for col, val in zip(cols, row)}
+        for row in exec_res.fetchall()
+    ]
+    return {
+        "allowed": True,
+        "action": result.action,
+        "executed_sql": result.sql,
+        "row_count": len(rows),
+        "rows": rows,
+    }
+
+
 async def check_refund_eligibility(
     db: AsyncSession, user_id: int, order_id: int, **_kwargs: Any
 ) -> dict[str, Any]:
@@ -208,6 +360,36 @@ async def check_refund_eligibility(
     }
 
 
+def _validate_write_with_queryrail(
+    db: AsyncSession,
+    user_id: int,
+    order_id: int,
+    amount: int,
+    reason: str,
+    refund_status: str,
+    payment_id: int | None = None,
+) -> None:
+    """Defense-in-depth AST check via QueryRail before writing refund/payment changes."""
+    write_guard = build_write_queryrail(dialect=_detect_sql_dialect(db))
+    safe_reason = reason.replace("'", "''")[:500]
+    insert_sql = (
+        f"INSERT INTO refund_requests (order_id, user_id, amount, reason, status) "
+        f"VALUES ({int(order_id)}, {int(user_id)}, {int(amount)}, '{safe_reason}', '{refund_status}')"
+    )
+    ins_res = write_guard.validate(insert_sql, scope={"user_id": int(user_id)})
+    if not ins_res.allowed:
+        raise ValueError(f"QueryRail blocked refund insert: {ins_res.summary()}")
+
+    if refund_status == "auto_approved" and payment_id is not None:
+        upd_sql = (
+            f"UPDATE payments SET payment_status = 'refunded' "
+            f"WHERE id = {int(payment_id)} AND user_id = {int(user_id)}"
+        )
+        upd_res = write_guard.validate(upd_sql, scope={"user_id": int(user_id)})
+        if not upd_res.allowed:
+            raise ValueError(f"QueryRail blocked payment update: {upd_res.summary()}")
+
+
 async def submit_refund_request(
     db: AsyncSession,
     user_id: int,
@@ -217,7 +399,7 @@ async def submit_refund_request(
     user_query: str = "",
     **_kwargs: Any,
 ) -> dict[str, Any]:
-    """Create a refund request while enforcing ownership, policy caps, and confirmation gate."""
+    """Create a refund request while enforcing ownership, policy caps, QueryRail check, and confirmation."""
     confirm_words = ("confirm", "yes", "proceed", "go ahead", "submit", "approve it", "do it")
     has_user_confirmation = bool(user_confirmed) and any(
         w in user_query.lower() for w in confirm_words
@@ -240,6 +422,14 @@ async def submit_refund_request(
                 select(Order).where(Order.id == int(order_id), Order.user_id == user_id)
             )
             order = order_res.scalar_one()
+            _validate_write_with_queryrail(
+                db=db,
+                user_id=user_id,
+                order_id=order.id,
+                amount=order.total_amount,
+                reason=reason,
+                refund_status="rejected",
+            )
             refund = RefundRequest(
                 order_id=order.id,
                 user_id=user_id,
@@ -265,6 +455,23 @@ async def submit_refund_request(
     order = order_res.scalar_one()
     refund_status = eligibility["expected_status"]
 
+    payment = None
+    if refund_status == "auto_approved":
+        pay_res = await db.execute(
+            select(Payment).where(Payment.order_id == order.id, Payment.user_id == user_id)
+        )
+        payment = pay_res.scalar_one_or_none()
+
+    _validate_write_with_queryrail(
+        db=db,
+        user_id=user_id,
+        order_id=order.id,
+        amount=order.total_amount,
+        reason=reason,
+        refund_status=refund_status,
+        payment_id=payment.id if payment else None,
+    )
+
     refund = RefundRequest(
         order_id=order.id,
         user_id=user_id,
@@ -273,14 +480,8 @@ async def submit_refund_request(
         status=refund_status,
     )
     db.add(refund)
-
-    if refund_status == "auto_approved":
-        pay_res = await db.execute(
-            select(Payment).where(Payment.order_id == order.id, Payment.user_id == user_id)
-        )
-        payment = pay_res.scalar_one_or_none()
-        if payment:
-            payment.payment_status = "refunded"
+    if payment is not None:
+        payment.payment_status = "refunded"
 
     await db.commit()
     await db.refresh(refund)
@@ -337,6 +538,7 @@ TOOL_REGISTRY = {
     "get_order_details": get_order_details,
     "check_refund_eligibility": check_refund_eligibility,
     "submit_refund_request": submit_refund_request,
+    "query_my_data": query_my_data,
     "search_public_info": search_public_info,
 }
 
@@ -346,4 +548,10 @@ TOOL_DESCRIPTIONS = """Available tools (user_id is automatically bound from auth
 3. get_order_details(order_id: int) -> Get details, payment status, and existing refunds for one order.
 4. check_refund_eligibility(order_id: int) -> Check if an order qualifies for auto_approved, pending_approval, or is rejected.
 5. submit_refund_request(order_id: int, reason: str, user_confirmed: bool) -> Submit a refund request ONLY after explicit user confirmation.
-6. search_public_info(query: str) -> Search public web for product troubleshooting, warranty terms, or carrier delays (no PII/internal data)."""
+6. query_my_data(sql: str) -> Run a QueryRail-protected SELECT query (no SELECT *, max LIMIT 50) over:
+   - products(id, name, price, quantity, return_window_days, created_at)
+   - orders(id, user_id, product_id, quantity, total_amount, order_status, delivered_at, created_at)
+   - payments(id, order_id, user_id, amount, payment_method, payment_status, transaction_ref, created_at)
+   - refund_requests(id, order_id, user_id, amount, reason, status, created_at)
+   Use explicit columns (never SELECT *), and rely on QueryRail to enforce user_id scoping.
+7. search_public_info(query: str) -> Search public web for product troubleshooting, warranty terms, or carrier delays."""

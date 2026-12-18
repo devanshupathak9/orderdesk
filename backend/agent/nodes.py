@@ -434,6 +434,8 @@ async def tool_caller_node(state: AgentState, config: RunnableConfig) -> dict[st
             kwargs["reason"] = call["reason"]
         if call.get("user_confirmed") is not None:
             kwargs["user_confirmed"] = call["user_confirmed"]
+        if call.get("sql") is not None:
+            kwargs["sql"] = call["sql"]
         if call.get("query") is not None:
             kwargs["query"] = call["query"]
 

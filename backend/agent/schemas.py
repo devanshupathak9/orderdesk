@@ -35,11 +35,13 @@ class PlannedToolCall(BaseModel):
         "get_order_details",
         "check_refund_eligibility",
         "submit_refund_request",
+        "query_my_data",
         "search_public_info",
     ]
     order_id: int | None = Field(default=None, description="Required for get_order_details, check_refund_eligibility, submit_refund_request.")
     reason: str | None = Field(default=None, description="Required for submit_refund_request.")
     user_confirmed: bool | None = Field(default=None, description="True only if user explicitly confirmed submitting the refund.")
+    sql: str | None = Field(default=None, description="Required for query_my_data (SELECT query only; no SELECT *, no user_id override).")
     query: str | None = Field(default=None, description="Required for search_public_info.")
 
 

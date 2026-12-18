@@ -6,7 +6,7 @@ A security-hardened e-commerce support and refund triage agent built with **Fast
 
 ## Key Features & Security Guardrails
 
-* **Tenant & Role Isolation:** All order, payment, refund, and chat queries filter strictly by the JWT-authenticated `user_id` (`get_current_user`). The LLM never supplies `user_id` as a tool parameter.
+* **Tenant & Role Isolation + QueryRail SQL Guardrails:** All order, payment, refund, and chat queries filter strictly by the JWT-authenticated `user_id` (`get_current_user`). The LLM never supplies `user_id` as a tool parameter. Flexible Text-to-SQL reads (`query_my_data`) and refund write statements pass through **QueryRail** AST validation (`sqlglot`) with per-table/column allowlists, mandatory `user_id` scoping, tautology/comment blocking, and `LIMIT` caps.
 * **Deterministic Refund Rules (enforced in Python):**
   * Only `delivered` orders can be refunded.
   * Standard return window: `RETURN_WINDOW_DAYS=14` days from delivery.
