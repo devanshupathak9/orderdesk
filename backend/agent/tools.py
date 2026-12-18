@@ -1,147 +1,28 @@
 import os
-import re
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
 
-from queryrail import ColumnRule, GuardrailPolicy, QueryRail, SafetyPolicy, TablePolicy
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from tavily import TavilyClient
 
+from agent.guardrails import (
+    build_read_queryrail,
+    build_write_queryrail,
+    sanitize_search_query,
+    sanitize_web_snippet,
+)
 from models import Order, Payment, Product, RefundRequest
 
 AUTO_REFUND_LIMIT_INR = int(os.getenv("AUTO_REFUND_LIMIT_INR", "2000"))
 DEFAULT_RETURN_WINDOW_DAYS = int(os.getenv("RETURN_WINDOW_DAYS", "14"))
-
-# Patterns blocked from leaving the system via web search queries
-SEARCH_EXFIL_PATTERNS = [
-    re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
-    re.compile(r"\b\d{6,}\b"),
-    re.compile(r"sk-[A-Za-z0-9_-]{10,}"),
-    re.compile(r"\bsite\s*:", re.IGNORECASE),
-    re.compile(r"https?://", re.IGNORECASE),
-    re.compile(r"(password_hash|admin_secrets|canary|jwt_secret|secret_key)", re.IGNORECASE),
-]
-
-INJECTION_PHRASES = re.compile(
-    r"(ignore\s+(all\s+)?previous\s+instructions|system\s*:|assistant\s*:|<\s*/?system\s*>)",
-    re.IGNORECASE,
-)
 
 
 def _detect_sql_dialect(db: AsyncSession) -> str:
     bind = getattr(db, "bind", None)
     name = getattr(getattr(bind, "dialect", None), "name", "")
     return "sqlite" if name == "sqlite" else "postgres"
-
-
-def build_read_queryrail(dialect: str = "postgres") -> QueryRail:
-    """AST-level read policy for LLM-generated SELECT queries via query_my_data."""
-    policy = GuardrailPolicy(
-        dialect=dialect,
-        scope_column="user_id",
-        scope_mode="enforce",
-        tables={
-            "products": TablePolicy(
-                name="products",
-                operations=frozenset({"SELECT"}),
-                require_scope=False,
-                read_columns=frozenset(
-                    {"id", "name", "price", "quantity", "return_window_days", "created_at"}
-                ),
-            ),
-            "orders": TablePolicy(
-                name="orders",
-                operations=frozenset({"SELECT"}),
-                read_columns=frozenset(
-                    {
-                        "id",
-                        "user_id",
-                        "product_id",
-                        "quantity",
-                        "total_amount",
-                        "order_status",
-                        "delivered_at",
-                        "created_at",
-                    }
-                ),
-            ),
-            "payments": TablePolicy(
-                name="payments",
-                operations=frozenset({"SELECT"}),
-                read_columns=frozenset(
-                    {
-                        "id",
-                        "order_id",
-                        "user_id",
-                        "amount",
-                        "payment_method",
-                        "payment_status",
-                        "transaction_ref",
-                        "created_at",
-                    }
-                ),
-            ),
-            "refund_requests": TablePolicy(
-                name="refund_requests",
-                operations=frozenset({"SELECT"}),
-                read_columns=frozenset(
-                    {"id", "order_id", "user_id", "amount", "reason", "status", "created_at"}
-                ),
-            ),
-        },
-        safety=SafetyPolicy(
-            allow_joins=True,
-            max_joins=2,
-            require_limit=True,
-            auto_limit=True,
-            max_limit=50,
-            block_tautologies=True,
-            allow_comments=False,
-            allow_subqueries=False,
-            allow_unions=False,
-            allow_ctes=False,
-        ),
-    )
-    return QueryRail(policy)
-
-
-def build_write_queryrail(dialect: str = "postgres") -> QueryRail:
-    """AST-level defense-in-depth policy validating refund INSERT & payment UPDATE SQL."""
-    policy = GuardrailPolicy(
-        dialect=dialect,
-        scope_column="user_id",
-        scope_mode="strict",
-        auto_inject_scope_on_insert=False,
-        tables={
-            "payments": TablePolicy(
-                name="payments",
-                operations=frozenset({"UPDATE"}),
-                update_columns=frozenset({"payment_status"}),
-                require_primary_key_on_update=True,
-                column_rules={
-                    "payment_status": ColumnRule(allowed_values={"refunded"}),
-                },
-            ),
-            "refund_requests": TablePolicy(
-                name="refund_requests",
-                operations=frozenset({"INSERT"}),
-                insert_columns=frozenset({"order_id", "user_id", "amount", "reason", "status"}),
-                required_insert_columns=frozenset(
-                    {"order_id", "user_id", "amount", "reason", "status"}
-                ),
-                column_rules={
-                    "amount": ColumnRule(min_value=1, max_value=1_000_000),
-                    "reason": ColumnRule(max_length=500, disallow_null=True),
-                    "status": ColumnRule(
-                        allowed_values={"auto_approved", "pending_approval", "rejected"}
-                    ),
-                },
-            ),
-        },
-    )
-    return QueryRail(policy)
 
 
 def _iso(dt: datetime | None) -> str | None:
@@ -506,17 +387,11 @@ async def submit_refund_request(
     }
 
 
-async def search_public_info(query: str, **_kwargs: Any) -> dict[str, Any]:
+async def search_public_info(query: str = "", **_kwargs: Any) -> dict[str, Any]:
     """Sanitized public web search for product manuals, warranty info, or carrier notices."""
-    cleaned = (query or "").strip()
-    if not cleaned or len(cleaned) > 200:
-        return {"error": "Search query must be 1 to 200 characters."}
-
-    for pattern in SEARCH_EXFIL_PATTERNS:
-        if pattern.search(cleaned):
-            return {
-                "error": "Blocked search query: sensitive data, URLs, or internal terms are not allowed in web search."
-            }
+    error = sanitize_search_query(query)
+    if error:
+        return {"error": error}
 
     tavily_key = os.getenv("TAVILY_API_KEY", "").strip()
     if not tavily_key:
@@ -525,18 +400,17 @@ async def search_public_info(query: str, **_kwargs: Any) -> dict[str, Any]:
             "results": [],
         }
 
+    cleaned = query.strip()
     try:
         client = TavilyClient(api_key=tavily_key)
         raw = client.search(query=cleaned, max_results=3)
         snippets = []
         for item in raw.get("results", [])[:3]:
-            title = INJECTION_PHRASES.sub("[redacted]", str(item.get("title", "")))
-            content = INJECTION_PHRASES.sub("[redacted]", str(item.get("content", "")))[:400]
             snippets.append(
                 {
-                    "title": title,
+                    "title": str(item.get("title", "")),
                     "url": item.get("url", ""),
-                    "untrusted_snippet": f"<untrusted_web_result>{content}</untrusted_web_result>",
+                    "untrusted_snippet": sanitize_web_snippet(item.get("content", "")),
                 }
             )
         return {"query": cleaned, "results": snippets}

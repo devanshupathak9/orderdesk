@@ -77,8 +77,10 @@ orderdesk/
     │   └── tables.py             # /tables (safe DB inspector)
     └── agent/
         ├── schemas.py            # Pydantic decisions & LangGraph AgentState
-        ├── tools.py              # DB tools + sanitized Tavily web search
-        ├── nodes.py              # Guardrails, context, router, planner, tool_caller, evaluator, answer
+        ├── prompts.py            # Jev, system, router, planner, evaluator prompts
+        ├── guardrails.py         # Input/output/search guardrails & QueryRail policies
+        ├── tools.py              # DB tools, QueryRail SQL tool, sanitized web search
+        ├── nodes.py              # LangGraph nodes
         └── graphs.py             # Compiled StateGraph + run_orderdesk_agent
 ```
 
