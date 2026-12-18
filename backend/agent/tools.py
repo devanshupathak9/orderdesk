@@ -1,6 +1,7 @@
 import os
 import re
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any
 
 from queryrail import ColumnRule, GuardrailPolicy, QueryRail, SafetyPolicy, TablePolicy
@@ -150,6 +151,8 @@ def _iso(dt: datetime | None) -> str | None:
 def _serialize_cell(value: Any) -> Any:
     if isinstance(value, datetime):
         return value.isoformat()
+    if isinstance(value, Decimal):
+        return int(value) if value == int(value) else float(value)
     return value
 
 
@@ -259,7 +262,7 @@ async def get_order_details(
 
 
 async def query_my_data(
-    db: AsyncSession, user_id: int, sql: str, **_kwargs: Any
+    db: AsyncSession, user_id: int, sql: str = "", **_kwargs: Any
 ) -> dict[str, Any]:
     """Validate LLM-generated SELECT SQL via QueryRail and execute only the rewritten SQL."""
     dialect = _detect_sql_dialect(db)
@@ -274,12 +277,21 @@ async def query_my_data(
             "violations": result.summary(),
         }
 
-    exec_res = await db.execute(text(result.sql))
-    cols = list(exec_res.keys())
-    rows = [
-        {col: _serialize_cell(val) for col, val in zip(cols, row)}
-        for row in exec_res.fetchall()
-    ]
+    try:
+        exec_res = await db.execute(text(result.sql))
+        cols = list(exec_res.keys())
+        rows = [
+            {col: _serialize_cell(val) for col, val in zip(cols, row)}
+            for row in exec_res.fetchall()
+        ]
+    except Exception as exc:
+        await db.rollback()
+        return {
+            "allowed": False,
+            "executed_sql": result.sql,
+            "error": f"SQL execution error: {exc}",
+        }
+
     return {
         "allowed": True,
         "action": result.action,
