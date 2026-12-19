@@ -36,6 +36,7 @@ from agent.schemas import (
     RouteDecision,
 )
 from agent.memory import KEEP_RECENT_MESSAGES, SUMMARY_TRIGGER_MESSAGES, roll_summary
+from agent.skills import format_skills_context, select_skills
 from agent.tools import TOOL_DESCRIPTIONS, TOOL_REGISTRY
 from database import readonly_session
 
@@ -50,7 +51,11 @@ MAX_TOOL_CALLS_PER_STEP = 5
 NEEDS_TOOLS_PATTERN = re.compile(
     r"#\s*\d+|\b(order|orders|refund\w*|return\w*|payment\w*|paid|debit\w*|charged|cancel\w*|"
     r"deliver\w*|shipped|shipping|track\w*|status|approved|eligible|eligibility|money back|"
-    r"transaction|invoice|bought|purchase\w*|damaged|broken|defective|missing)\b",
+    r"transaction|invoice|bought|purchase\w*|damaged|broken|defective|missing|"
+    r"product\w*|catalog\w*|rating\w*|review\w*|stars?|price\w*|cheap\w*|stock|available|recommend\w*|"
+    r"compare|electronics?|accessor\w*|warrant\w*|polic\w*|shipment\w*|courier|carrier|buy|"
+    r"mouse|keyboard|headphone\w*|monitor|speaker|earbud\w*|webcam|lamp|cable|band|stand|gift\s*card|"
+    r"bulb|charger|charging|batter\w*|case|protector|hdmi)\b",
     re.IGNORECASE,
 )
 
@@ -290,8 +295,14 @@ async def context_manager_node(state: AgentState, config: RunnableConfig) -> dic
     ]
     context_messages.append({"role": "user", "content": state["user_query"]})
 
+    matched_skills = select_skills(state["user_query"], recent_history)
+    active_skill_ids = [s.id for s in matched_skills]
+    skill_instructions = format_skills_context(matched_skills)
+
     return {
-        "system_prompt": build_context_system_prompt(customer_label, summary),
+        "active_skills": active_skill_ids,
+        "skill_instructions": skill_instructions,
+        "system_prompt": build_context_system_prompt(customer_label, summary, skill_instructions),
         "memory": memory_info,
         "context_messages": context_messages,
         "iteration": 0,
@@ -367,7 +378,9 @@ async def planner_node(state: AgentState) -> dict[str, Any]:
         f"Evaluator feedback (if replanning): {feedback or 'None'}"
     )
     decision, model_name = await _structured_llm_call(
-        system_prompt=build_planner_system_prompt(TOOL_DESCRIPTIONS),
+        system_prompt=build_planner_system_prompt(
+            TOOL_DESCRIPTIONS, state.get("skill_instructions") or ""
+        ),
         user_prompt=user_prompt,
         schema_cls=PlannerDecision,
     )
@@ -405,7 +418,10 @@ async def tool_caller_node(state: AgentState, config: RunnableConfig) -> dict[st
                 "session_id": state.get("session_id") or "",
                 "user_query": state["user_query"],
             }
-            for key in ("order_id", "reason", "sql", "query"):
+            for key in (
+                "order_id", "reason", "sql", "query", "product_id", "product_name", "category",
+                "min_rating", "min_reviews", "min_price", "max_price", "sort_by",
+            ):
                 if call.get(key) is not None:
                     kwargs[key] = call[key]
 

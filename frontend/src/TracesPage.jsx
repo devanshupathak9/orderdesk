@@ -85,6 +85,7 @@ function StepBody({ step }) {
       );
     case "context_manager": {
       const m = d.memory || {};
+      const skills = d.active_skills || [];
       return (
         <div className="step-facts col">
           <span className="step-text">
@@ -92,6 +93,16 @@ function StepBody({ step }) {
             {m.summary_in_context ? " · rolling summary included" : ""}
             {m.rolled_messages ? ` · ${m.rolled_messages} older message(s) summarised now` : ""}
           </span>
+          {skills.length > 0 && (
+            <div className="step-facts">
+              <span className="hint-chip good">procedural skills</span>
+              {skills.map((sk) => (
+                <span key={sk} className="trace-chip route-complex">
+                  {sk}
+                </span>
+              ))}
+            </div>
+          )}
           {(m.flags || []).length > 0 && (
             <div className="step-facts">
               <span className="hint-chip warn">dropped from summary</span>

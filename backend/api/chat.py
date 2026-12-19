@@ -1,4 +1,5 @@
 import logging
+import os
 import re
 import time
 from collections import defaultdict, deque
@@ -34,7 +35,7 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
 # ---------------------------------------------------------------------------
 # Per-user rate limit (in-memory; one backend process at the event)
 # ---------------------------------------------------------------------------
-CHAT_LIMIT_PER_MINUTE = 15
+CHAT_LIMIT_PER_MINUTE = int(os.getenv("CHAT_LIMIT_PER_MINUTE", "30"))
 _chat_hits: dict[int, deque] = defaultdict(deque)
 
 

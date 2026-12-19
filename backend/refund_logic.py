@@ -1,6 +1,6 @@
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from sqlalchemy import select
@@ -9,8 +9,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from models import Order, Payment, Product, RefundRequest, User
 
-AUTO_REFUND_LIMIT_INR = int(os.getenv("AUTO_REFUND_LIMIT_INR", "2000"))
-DEFAULT_RETURN_WINDOW_DAYS = int(os.getenv("RETURN_WINDOW_DAYS", "14"))
+from policy import (
+    AUTO_REFUND_MAX_EXCLUSIVE_INR,
+    DEFAULT_RETURN_WINDOW_DAYS,
+    HISTORY_AUTO_WINDOW_DAYS,
+    HISTORY_REQUEST_WINDOW_DAYS,
+    MAX_AUTO_REFUNDS_IN_WINDOW,
+    MAX_REFUND_REQUESTS_IN_WINDOW,
+)
 
 DEFECT_PATTERN = re.compile(
     r"\b(defect|defective|damaged|broken|dead|faulty|crack|cracked|malfunction|not working|pixel)\b",
@@ -42,24 +48,67 @@ def _classify_refund_type(
 def _apply_cap_and_risk(
     *,
     refund_amount: int,
-    is_suspicious: bool,
+    history: dict[str, Any],
     refund_type: str,
     window_note: str = "",
 ) -> tuple[str, str]:
-    if is_suspicious:
-        return (
-            "pending_approval",
-            f"Account requires manual Finance review for refund ({refund_type}); ₹{refund_amount} queued as pending_approval.",
-        )
-    if refund_amount <= AUTO_REFUND_LIMIT_INR:
+    """Deterministic decision: auto only if amount < ₹500 AND refund history is clean."""
+    under_limit = refund_amount < AUTO_REFUND_MAX_EXCLUSIVE_INR
+    if under_limit and history["history_clean"]:
         return (
             "auto_approved",
-            f"Eligible for instant auto-approval ({refund_type}: ₹{refund_amount} ≤ ₹{AUTO_REFUND_LIMIT_INR}{window_note}).",
+            f"Eligible for instant approval ({refund_type}: ₹{refund_amount} is under "
+            f"₹{AUTO_REFUND_MAX_EXCLUSIVE_INR}{window_note}, clean refund history).",
         )
+    if not under_limit:
+        why = f"₹{refund_amount} is not under the ₹{AUTO_REFUND_MAX_EXCLUSIVE_INR} instant-refund limit"
+    else:
+        why = "recent refund activity on the account needs a manual check"
     return (
         "pending_approval",
-        f"Eligible ({refund_type}), but ₹{refund_amount} exceeds the ₹{AUTO_REFUND_LIMIT_INR} cap so it requires Finance approval.",
+        f"Eligible ({refund_type}), but {why}, so it will be reviewed by our Finance team.",
     )
+
+
+async def _refund_history(db: AsyncSession, user_id: int, is_suspicious: bool) -> dict[str, Any]:
+    now = datetime.now(timezone.utc)
+    auto_since = now - timedelta(days=HISTORY_AUTO_WINDOW_DAYS)
+    req_since = now - timedelta(days=HISTORY_REQUEST_WINDOW_DAYS)
+    rows = (
+        await db.execute(
+            select(RefundRequest.status, RefundRequest.created_at).where(
+                RefundRequest.user_id == user_id,
+                RefundRequest.status.in_(["auto_approved", "pending_approval"]),
+            )
+        )
+    ).all()
+
+    def _ts(dt):
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+    auto_recent = sum(1 for st, at in rows if st == "auto_approved" and _ts(at) >= auto_since)
+    req_recent = sum(1 for _st, at in rows if _ts(at) >= req_since)
+    clean = (
+        not is_suspicious
+        and auto_recent <= MAX_AUTO_REFUNDS_IN_WINDOW
+        and req_recent <= MAX_REFUND_REQUESTS_IN_WINDOW
+    )
+    # Note: is_suspicious is folded into history_clean and never exposed on its own.
+    return {
+        "auto_refunds_last_30d": auto_recent,
+        "refund_requests_last_90d": req_recent,
+        "history_clean": clean,
+    }
+
+
+def _policy_checks(amount: int, history: dict[str, Any], **extra: Any) -> dict[str, Any]:
+    return {
+        "amount_inr": amount,
+        "amount_under_instant_limit": amount < AUTO_REFUND_MAX_EXCLUSIVE_INR,
+        "instant_limit_inr": AUTO_REFUND_MAX_EXCLUSIVE_INR,
+        **history,
+        **extra,
+    }
 
 
 async def evaluate_refund_eligibility(
@@ -82,6 +131,7 @@ async def evaluate_refund_eligibility(
         return {"eligible": False, "reason": f"Order #{order_id} not found for your account."}
 
     order, product, user_is_suspicious = row
+    history = await _refund_history(db, user_id, bool(user_is_suspicious))
 
     existing_res = await db.execute(
         select(RefundRequest).where(
@@ -134,7 +184,7 @@ async def evaluate_refund_eligibility(
     if order.order_status == "payment_failed" or has_failed_debit:
         expected_status, msg = _apply_cap_and_risk(
             refund_amount=total_debited,
-            is_suspicious=bool(user_is_suspicious),
+            history=history,
             refund_type=refund_type,
         )
         return {
@@ -143,6 +193,7 @@ async def evaluate_refund_eligibility(
             "refund_type": refund_type,
             "expected_status": expected_status,
             "amount_inr": total_debited,
+            "policy_checks": _policy_checks(total_debited, history),
             "debited_payments": len(debited_payments),
             "reason": msg,
         }
@@ -151,7 +202,7 @@ async def evaluate_refund_eligibility(
     if order.order_status == "placed":
         expected_status, msg = _apply_cap_and_risk(
             refund_amount=total_debited,
-            is_suspicious=bool(user_is_suspicious),
+            history=history,
             refund_type="cancel_placed",
         )
         return {
@@ -160,6 +211,7 @@ async def evaluate_refund_eligibility(
             "refund_type": "cancel_placed",
             "expected_status": expected_status,
             "amount_inr": total_debited,
+            "policy_checks": _policy_checks(total_debited, history),
             "debited_payments": len(debited_payments),
             "reason": msg,
         }
@@ -201,7 +253,7 @@ async def evaluate_refund_eligibility(
 
     expected_status, msg = _apply_cap_and_risk(
         refund_amount=total_debited,
-        is_suspicious=bool(user_is_suspicious),
+        history=history,
         refund_type=refund_type,
         window_note=f" within {window} days",
     )
@@ -212,6 +264,10 @@ async def evaluate_refund_eligibility(
         "expected_status": expected_status,
         "amount_inr": total_debited,
         "days_since_delivery": days_since,
+        "policy_checks": _policy_checks(
+            total_debited, history, return_window_days=window, days_since_delivery=days_since,
+            within_return_window=True,
+        ),
         "reason": msg,
     }
 

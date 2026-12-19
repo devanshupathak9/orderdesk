@@ -10,6 +10,7 @@ load_dotenv()
 import models  # noqa: F401, E402 - register ORM models before create_all
 from agent.graphs import get_workflow_mermaid, orderdesk_graph  # noqa: F401, E402
 from api import (  # noqa: E402
+    agent_router,
     auth_router,
     chat_router,
     orders_router,
@@ -55,6 +56,7 @@ app.include_router(refunds_router)
 app.include_router(chat_router)
 app.include_router(tables_router)
 app.include_router(traces_router)
+app.include_router(agent_router)
 
 
 @app.get("/health")

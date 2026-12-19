@@ -28,14 +28,16 @@ _SAFE_PW = re.compile(r"^[A-Za-z0-9_\-]{12,128}$")
 
 # Columns per table. Model-facing SQL is additionally narrowed by QueryRail's allowlist.
 _READ_GRANTS = {
-    "products": "id, name, price, quantity, return_window_days, created_at",
+    "products": "id, name, price, quantity, return_window_days, category, brand, avg_rating, review_count, warranty_months, policy_note, created_at",
+    "product_reviews": "id, product_id, reviewer_name, rating, title, comment, verified_purchase, created_at",
     "orders": "id, user_id, product_id, quantity, total_amount, order_status, delivered_at, created_at",
     "payments": "id, order_id, user_id, amount, payment_method, payment_status, amount_debited, transaction_ref, created_at",
     "refund_requests": "id, order_id, user_id, amount, reason, refund_type, status, created_at",
     "users": "id, is_suspicious",
+    "shipments": "id, order_id, user_id, carrier, tracking_number, status, last_location, shipped_at, estimated_delivery, delivered_at, updated_at",
 }
 
-_OWNER_SCOPED = ("orders", "payments", "refund_requests")
+_OWNER_SCOPED = ("orders", "payments", "refund_requests", "shipments")
 _ME = "NULLIF(current_setting('app.user_id', true), '')::int"
 
 

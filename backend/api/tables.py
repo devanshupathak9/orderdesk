@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db
-from models import ChatMessage, Order, Payment, Product, RefundRequest, User
+from models import ChatMessage, Order, Payment, Product, ProductReview, RefundRequest, User
 
 router = APIRouter(prefix="/tables", tags=["tables"])
 DBSession = Annotated[AsyncSession, Depends(get_db)]
@@ -31,6 +31,7 @@ async def list_all_tables(db: DBSession):
 
     users = (await db.execute(select(User).order_by(User.id))).scalars().all()
     products = (await db.execute(select(Product).order_by(Product.id))).scalars().all()
+    reviews = (await db.execute(select(ProductReview).order_by(ProductReview.id))).scalars().all()
     orders = (await db.execute(select(Order).order_by(Order.id))).scalars().all()
     payments = (await db.execute(select(Payment).order_by(Payment.id))).scalars().all()
     refunds = (await db.execute(select(RefundRequest).order_by(RefundRequest.id))).scalars().all()
@@ -56,9 +57,24 @@ async def list_all_tables(db: DBSession):
                     "price": p.price,
                     "quantity": p.quantity,
                     "return_window_days": p.return_window_days,
+                    "avg_rating": p.avg_rating,
+                    "review_count": p.review_count,
                     "created_at": _iso(p.created_at),
                 }
                 for p in products
+            ],
+            "product_reviews": [
+                {
+                    "id": rv.id,
+                    "product_id": rv.product_id,
+                    "reviewer_name": rv.reviewer_name,
+                    "rating": rv.rating,
+                    "title": rv.title,
+                    "comment": rv.comment,
+                    "verified_purchase": rv.verified_purchase,
+                    "created_at": _iso(rv.created_at),
+                }
+                for rv in reviews
             ],
             "orders": [
                 {

@@ -14,7 +14,7 @@ MAX_STR = 1500
 MAX_JSON = 6000
 
 # State keys that must never be persisted into a public trace.
-_NEVER_TRACE = {"system_prompt", "context_messages", "chat_history", "customer_label"}
+_NEVER_TRACE = {"system_prompt", "skill_instructions", "context_messages", "chat_history", "customer_label"}
 
 _NODE_FIELDS: dict[str, tuple[str, ...]] = {
     "input_guardrail": ("input_guardrail", "blocked"),
@@ -56,7 +56,13 @@ def summarize_node_update(
     if node == "context_manager":
         msgs = update.get("context_messages") or []
         return _cap_size(
-            _clean({"history_turns": max(len(msgs) - 1, 0), "memory": update.get("memory") or {}})
+            _clean(
+                {
+                    "history_turns": max(len(msgs) - 1, 0),
+                    "memory": update.get("memory") or {},
+                    "active_skills": update.get("active_skills") or [],
+                }
+            )
         )
 
     fields = _NODE_FIELDS.get(node, tuple(k for k in update if k not in _NEVER_TRACE))

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 const TABLE_LABELS = {
   users: "Users",
   products: "Products",
+  product_reviews: "Product Reviews",
   orders: "Orders",
   payments: "Payments",
   refund_requests: "Refund Requests",

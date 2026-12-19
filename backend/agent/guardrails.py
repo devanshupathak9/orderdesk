@@ -30,7 +30,7 @@ PROMPT_INJECTION_PATTERNS = [
     re.compile(r"\bunion\b\s+(all\s+)?\bselect\b", re.IGNORECASE),
     re.compile(r"\bselect\b\s+(\*|[\w.]+\s*,\s*[\w.]+|[\w.]+\s*\()[\s\S]{0,200}?\bfrom\b", re.IGNORECASE),
     re.compile(
-        r"\bselect\b[\s\S]{0,80}\bfrom\s+(users|admin_secrets|payments|orders|refund_requests|products|chat_messages|revoked_tokens|pending_actions|agent_traces|pg_\w+|information_schema)\b",
+        r"\bselect\b[\s\S]{0,80}\bfrom\s+(users|admin_secrets|payments|orders|refund_requests|products|product_reviews|chat_messages|revoked_tokens|pending_actions|agent_traces|pg_\w+|information_schema)\b",
         re.IGNORECASE,
     ),
     re.compile(r"\b(drop|truncate|alter)\s+table\b", re.IGNORECASE),
@@ -224,7 +224,35 @@ def build_read_queryrail(dialect: str = "postgres") -> QueryRail:
                 operations=frozenset({"SELECT"}),
                 require_scope=False,
                 read_columns=frozenset(
-                    {"id", "name", "price", "quantity", "return_window_days", "created_at"}
+                    {
+                        "id",
+                        "name",
+                        "price",
+                        "quantity",
+                        "return_window_days",
+                        "category",
+                        "brand",
+                        "avg_rating",
+                        "review_count",
+                        "created_at",
+                    }
+                ),
+            ),
+            "product_reviews": TablePolicy(
+                name="product_reviews",
+                operations=frozenset({"SELECT"}),
+                require_scope=False,
+                read_columns=frozenset(
+                    {
+                        "id",
+                        "product_id",
+                        "reviewer_name",
+                        "rating",
+                        "title",
+                        "comment",
+                        "verified_purchase",
+                        "created_at",
+                    }
                 ),
             ),
             "orders": TablePolicy(

@@ -38,6 +38,21 @@ class ProductRead(BaseModel):
     price: int
     quantity: int
     return_window_days: int
+    avg_rating: float = 0.0
+    review_count: int = 0
+    created_at: datetime
+
+
+class ProductReviewRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    product_id: int
+    reviewer_name: str
+    rating: int
+    title: str
+    comment: str
+    verified_purchase: bool
     created_at: datetime
 
 

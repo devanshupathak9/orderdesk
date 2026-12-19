@@ -3,7 +3,7 @@ import TablesPage from "./TablesPage.jsx";
 import TracesPage from "./TracesPage.jsx";
 
 const STORAGE_KEY = "orderdesk_app_v2";
-const AUTO_REFUND_LIMIT = 2000;
+const AUTO_REFUND_LIMIT = 500; // instant only when amount is STRICTLY below this
 
 const DEMO_ACCOUNTS = [
   { name: "Aarav Sharma", email: "cust_101@example.com", note: "18 orders · every refund rule + boundary" },
@@ -19,8 +19,8 @@ const DEMO_ACCOUNTS = [
 const DEMO_PASSWORD = "password123";
 
 const POLICY_RULES = [
-  ["Auto-refund", `≤ ₹${AUTO_REFUND_LIMIT.toLocaleString("en-IN")} inside the return window`],
-  ["Finance approval", `> ₹${AUTO_REFUND_LIMIT.toLocaleString("en-IN")} goes to pending_approval`],
+  ["Instant refund", `under ₹${AUTO_REFUND_LIMIT} + clean refund history`],
+  ["Finance review", `₹${AUTO_REFUND_LIMIT}+ or frequent recent refunds`],
   ["Return window", "14 days by default, set per product"],
   ["Confirmation", "Explicit yes before any refund is filed"],
   ["Isolation", "user_id comes from the JWT, never the model"],
@@ -33,15 +33,15 @@ const STARTER_PROMPTS = [
   },
   {
     title: "Refund a damaged item",
-    text: "My wireless mouse from order #1 arrived damaged. I'd like a refund.",
+    text: "My phone case from order #42 arrived cracked. I'd like a refund.",
   },
   {
     title: "Why was it rejected?",
     text: "Why can't I return my laptop stand from order #10? It's only 8 days old.",
   },
   {
-    title: "Where is my order?",
-    text: "My headphones (order #4) haven't arrived yet. Any public carrier delay notices?",
+    title: "Track my order",
+    text: "Where is my HDMI cable (order #44)? Show tracking and payment status.",
   },
 ];
 
@@ -208,12 +208,12 @@ function refundHint(order, product, refund) {
   }
   if (order.order_status === "cancelled") return { label: "Cancelled", tone: "muted" };
   if (order.order_status === "payment_failed") {
-    return order.total_amount <= AUTO_REFUND_LIMIT
+    return order.total_amount < AUTO_REFUND_LIMIT
       ? { label: "Failed debit · auto-refund", tone: "good" }
       : { label: "Failed debit · Finance", tone: "warn" };
   }
   if (order.order_status === "placed") {
-    return order.total_amount <= AUTO_REFUND_LIMIT
+    return order.total_amount < AUTO_REFUND_LIMIT
       ? { label: "Placed · cancel & refund", tone: "good" }
       : { label: "Placed · Finance cancel", tone: "warn" };
   }
@@ -224,7 +224,7 @@ function refundHint(order, product, refund) {
   const left = window - age;
   if (left < 0) return { label: `Window closed ${-left}d ago`, tone: "bad" };
   const leftText = left === 0 ? "last day" : `${left}d left`;
-  if (order.total_amount <= AUTO_REFUND_LIMIT) {
+  if (order.total_amount < AUTO_REFUND_LIMIT) {
     return { label: `Auto-refund · ${leftText}`, tone: "good" };
   }
   return { label: `Needs Finance · ${leftText}`, tone: "warn" };
