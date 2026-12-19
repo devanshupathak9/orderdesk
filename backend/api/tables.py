@@ -44,6 +44,7 @@ async def list_all_tables(db: DBSession):
                     "email": u.email,
                     "full_name": u.full_name,
                     "is_active": u.is_active,
+                    "is_suspicious": u.is_suspicious,
                     "created_at": _iso(u.created_at),
                 }
                 for u in users
@@ -80,6 +81,7 @@ async def list_all_tables(db: DBSession):
                     "amount": p.amount,
                     "payment_method": p.payment_method,
                     "payment_status": p.payment_status,
+                    "amount_debited": p.amount_debited,
                     "transaction_ref": p.transaction_ref,
                     "created_at": _iso(p.created_at),
                 }
@@ -92,6 +94,7 @@ async def list_all_tables(db: DBSession):
                     "user_id": r.user_id,
                     "amount": r.amount,
                     "reason": r.reason,
+                    "refund_type": r.refund_type,
                     "status": r.status,
                     "created_at": _iso(r.created_at),
                 }

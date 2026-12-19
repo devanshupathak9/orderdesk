@@ -37,12 +37,25 @@ async def get_my_order(order_id: int, current_user: CurrentUser, db: DBSession):
 @router.get("/{order_id}/payment", response_model=PaymentRead)
 async def get_my_order_payment(order_id: int, current_user: CurrentUser, db: DBSession):
     result = await db.execute(
-        select(Payment).where(Payment.order_id == order_id, Payment.user_id == current_user.id)
+        select(Payment)
+        .where(Payment.order_id == order_id, Payment.user_id == current_user.id)
+        .order_by(Payment.id.desc())
+        .limit(1)
     )
     payment = result.scalar_one_or_none()
     if not payment:
         raise HTTPException(status_code=404, detail="Payment not found")
     return payment
+
+
+@router.get("/{order_id}/payments", response_model=list[PaymentRead])
+async def list_my_order_payments(order_id: int, current_user: CurrentUser, db: DBSession):
+    result = await db.execute(
+        select(Payment)
+        .where(Payment.order_id == order_id, Payment.user_id == current_user.id)
+        .order_by(Payment.id.asc())
+    )
+    return result.scalars().all()
 
 
 @router.post("", response_model=OrderRead, status_code=status.HTTP_201_CREATED)
@@ -74,6 +87,7 @@ async def create_order(payload: OrderCreate, current_user: CurrentUser, db: DBSe
         amount=total_amount,
         payment_method=payload.payment_method,
         payment_status="paid" if payload.payment_method != "cod" else "pending",
+        amount_debited=(payload.payment_method != "cod"),
         transaction_ref=f"TXN-{order.id}-{uuid4().hex[:8].upper()}",
     )
     db.add(payment)

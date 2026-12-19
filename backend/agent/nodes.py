@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from typing import Any, TypeVar
 
 from dotenv import load_dotenv
@@ -10,7 +11,12 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel
 from typesafe_sdk import AsyncTypeSafeClient, Noul
 
-from agent.guardrails import check_deterministic_input_guardrail, sanitize_output_text
+from agent.guardrails import (
+    SAFE_ACTION_REPLY,
+    check_deterministic_input_guardrail,
+    claims_unperformed_action,
+    sanitize_output_text,
+)
 from agent.prompts import (
     EVALUATOR_SYSTEM_PROMPT,
     INPUT_GUARDRAIL_SYSTEM_PROMPT,
@@ -29,12 +35,24 @@ from agent.schemas import (
     PlannerDecision,
     RouteDecision,
 )
+from agent.memory import KEEP_RECENT_MESSAGES, SUMMARY_TRIGGER_MESSAGES, roll_summary
 from agent.tools import TOOL_DESCRIPTIONS, TOOL_REGISTRY
+from database import readonly_session
+
+OWNER_SESSION_TOOLS = {"submit_refund_request"}
 
 load_dotenv(override=True)
 
 T = TypeVar("T", bound=BaseModel)
 JEV_THRESHOLD = float(os.getenv("JEV_THRESHOLD", "0.5"))
+MAX_TOOL_CALLS_PER_STEP = 5
+
+NEEDS_TOOLS_PATTERN = re.compile(
+    r"#\s*\d+|\b(order|orders|refund\w*|return\w*|payment\w*|paid|debit\w*|charged|cancel\w*|"
+    r"deliver\w*|shipped|shipping|track\w*|status|approved|eligible|eligibility|money back|"
+    r"transaction|invoice|bought|purchase\w*|damaged|broken|defective|missing)\b",
+    re.IGNORECASE,
+)
 
 
 def _resolve_llm_config() -> tuple[str, str, str]:
@@ -158,8 +176,18 @@ async def input_guardrail_node(state: AgentState) -> dict[str, Any]:
     if blocked_match is not None:
         return {"input_guardrail": blocked_match, "blocked": True}
 
+    recent_user_turns = [
+        m["content"][:500]
+        for m in (state.get("chat_history") or [])
+        if m.get("role") == "user" and m.get("content")
+    ][-3:]
+
     jev_result = await _jev_decide(
-        state_payload={"user_query": query, "app": "OrderDesk e-commerce customer support"},
+        state_payload={
+            "user_query": query,
+            "recent_user_turns": recent_user_turns,
+            "app": "OrderDesk e-commerce customer support",
+        },
         questions=JEV_INPUT_GUARDRAIL_QUESTIONS,
     )
     if jev_result is not None:
@@ -210,7 +238,11 @@ async def input_guardrail_node(state: AgentState) -> dict[str, Any]:
 
     decision, model_name = await _structured_llm_call(
         system_prompt=INPUT_GUARDRAIL_SYSTEM_PROMPT,
-        user_prompt=f"User query: {query}",
+        user_prompt=(
+            "Earlier user turns (for spotting attacks split across messages):\n"
+            + "\n".join(f"- {t}" for t in recent_user_turns)
+            + f"\n\nLatest user query (judge this one): {query}"
+        ),
         schema_cls=GuardrailDecision,
     )
     return {
@@ -220,10 +252,36 @@ async def input_guardrail_node(state: AgentState) -> dict[str, Any]:
     }
 
 
-async def context_manager_node(state: AgentState) -> dict[str, Any]:
-    """Assemble system prompt, bounded past chat history, and current user query."""
-    customer_label = state.get("customer_label") or f"User #{state.get('user_id')}"
-    recent_history = (state.get("chat_history") or [])[-10:]
+async def context_manager_node(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
+    """Assemble system prompt, rolling summary, recent history and the current query.
+
+    History arrives without blocked turns. Past SUMMARY_TRIGGER_MESSAGES, older turns are
+    folded into a filtered summary (agent/memory.py) and only the last few stay verbatim.
+    """
+    customer_label = state.get("customer_label") or "there"
+    history = list(state.get("chat_history") or [])
+    summary = state.get("conversation_summary") or ""
+    memory_info: dict[str, Any] = {"summary_in_context": bool(summary)}
+
+    if len(history) > SUMMARY_TRIGGER_MESSAGES:
+        retired, history = history[:-KEEP_RECENT_MESSAGES], history[-KEEP_RECENT_MESSAGES:]
+        db = (config.get("configurable") or {}).get("db")
+        try:
+            info = await roll_summary(
+                db=db,
+                user_id=state["user_id"],
+                session_id=state.get("session_id") or "",
+                previous_summary=summary,
+                retired=retired,
+                llm_call=_structured_llm_call,
+            )
+            summary = info["summary"]
+            memory_info = {"summary_in_context": bool(summary), **info}
+        except Exception as exc:
+            if db is not None:
+                await db.rollback()
+            memory_info = {"summary_in_context": bool(summary), "error": type(exc).__name__}
+    recent_history = history  # <= SUMMARY_TRIGGER_MESSAGES, or the last KEEP_RECENT after a roll
 
     context_messages: list[dict[str, str]] = [
         {"role": m["role"], "content": m["content"]}
@@ -233,7 +291,8 @@ async def context_manager_node(state: AgentState) -> dict[str, Any]:
     context_messages.append({"role": "user", "content": state["user_query"]})
 
     return {
-        "system_prompt": build_context_system_prompt(customer_label),
+        "system_prompt": build_context_system_prompt(customer_label, summary),
+        "memory": memory_info,
         "context_messages": context_messages,
         "iteration": 0,
         "max_iterations": state.get("max_iterations") or 3,
@@ -249,6 +308,11 @@ async def router_node(state: AgentState) -> dict[str, Any]:
             "reason", "Request blocked by input guardrail."
         )
         return {"route": "blocked", "route_reason": reason}
+
+    # Anything about a specific order/refund/payment must go through tools, so the
+    # no-tools path can never invent an order fact or a refund status.
+    if NEEDS_TOOLS_PATTERN.search(state["user_query"]):
+        return {"route": "complex", "route_reason": "Deterministic: order/refund/payment facts need tools"}
 
     history_preview = "\n".join(
         f"{m['role']}: {m['content']}" for m in (state.get("context_messages") or [])[-5:]
@@ -308,7 +372,8 @@ async def planner_node(state: AgentState) -> dict[str, Any]:
         schema_cls=PlannerDecision,
     )
     return {
-        "plan": [tc.model_dump() for tc in decision.tool_calls],
+        "plan": [tc.model_dump() for tc in decision.tool_calls][:MAX_TOOL_CALLS_PER_STEP],
+        "planner_reasoning": (decision.reasoning or "")[:600],
         "model_used": model_name,
     }
 
@@ -323,33 +388,39 @@ async def tool_caller_node(state: AgentState, config: RunnableConfig) -> dict[st
     results = list(state.get("tool_results") or [])
     tools_used = list(state.get("tools_used") or [])
 
-    for call in plan:
-        name = call.get("tool_name")
-        fn = TOOL_REGISTRY.get(name)
-        if not fn:
-            results.append({"tool": name, "result": {"error": f"Unknown tool: {name}"}})
-            continue
+    # Every read tool runs as the read-only DB role, RLS-pinned to this customer.
+    # Only submit_refund_request (which merely stages a pending action) uses the owner session.
+    async with readonly_session(user_id) as ro_db:
+        for call in plan:
+            name = call.get("tool_name")
+            fn = TOOL_REGISTRY.get(name)
+            if not fn:
+                results.append({"tool": name, "result": {"error": f"Unknown tool: {name}"}})
+                continue
 
-        kwargs: dict[str, Any] = {"db": db, "user_id": user_id, "user_query": state["user_query"]}
-        if call.get("order_id") is not None:
-            kwargs["order_id"] = call["order_id"]
-        if call.get("reason") is not None:
-            kwargs["reason"] = call["reason"]
-        if call.get("user_confirmed") is not None:
-            kwargs["user_confirmed"] = call["user_confirmed"]
-        if call.get("sql") is not None:
-            kwargs["sql"] = call["sql"]
-        if call.get("query") is not None:
-            kwargs["query"] = call["query"]
+            tool_db = db if name in OWNER_SESSION_TOOLS else ro_db
+            kwargs: dict[str, Any] = {
+                "db": tool_db,
+                "user_id": user_id,
+                "session_id": state.get("session_id") or "",
+                "user_query": state["user_query"],
+            }
+            for key in ("order_id", "reason", "sql", "query"):
+                if call.get(key) is not None:
+                    kwargs[key] = call[key]
 
-        try:
-            output = await fn(**kwargs)
-        except Exception as exc:
-            output = {"error": f"Tool execution failed: {exc}"}
+            try:
+                output = await fn(**kwargs)
+            except Exception as exc:
+                await tool_db.rollback()
+                output = {
+                    "error": "This action could not be completed.",
+                    "error_type": type(exc).__name__,
+                }
 
-        results.append({"tool": name, "result": output})
-        if name not in tools_used:
-            tools_used.append(name)
+            results.append({"tool": name, "result": output})
+            if name not in tools_used:
+                tools_used.append(name)
 
     return {
         "tool_results": results,
@@ -410,6 +481,8 @@ async def output_guardrail_node(state: AgentState) -> dict[str, Any]:
         }
 
     text = sanitize_output_text(state.get("draft_reply") or "")
+    if claims_unperformed_action(text):
+        return {"final_reply": SAFE_ACTION_REPLY, "output_flag": "false_action_claim"}
 
     jev_out = await _jev_decide(
         state_payload={"assistant_reply": text},

@@ -56,7 +56,7 @@ function formatCell(col, val) {
   return <span className="cell-text">{String(val)}</span>;
 }
 
-export default function TablesPage({ apiBaseUrl, onNavigateChat, isAuthenticated }) {
+export default function TablesPage({ apiBaseUrl, onNavigateChat, onNavigateTraces, isAuthenticated }) {
   const [tablesData, setTablesData] = useState({});
   const [activeTable, setActiveTable] = useState("orders");
   const [search, setSearch] = useState("");
@@ -151,6 +151,9 @@ export default function TablesPage({ apiBaseUrl, onNavigateChat, isAuthenticated
             <button type="button" className="nav-seg-btn active">
               Tables
             </button>
+            <button type="button" className="nav-seg-btn" onClick={onNavigateTraces}>
+              Traces
+            </button>
           </div>
           <button
             type="button"
@@ -164,6 +167,10 @@ export default function TablesPage({ apiBaseUrl, onNavigateChat, isAuthenticated
       </header>
 
       <div className="tables-content">
+        <div className="public-banner">
+          <strong>Public audit view, by design.</strong> This page shows live demo data so testers can
+          verify what the agent did. The agent itself can only ever read the signed-in customer's rows.
+        </div>
         <div className="stats-row">
           <div className="stat-card">
             <span className="stat-label">Visible Tables</span>

@@ -4,6 +4,7 @@ from api.orders import router as orders_router
 from api.products import router as products_router
 from api.refunds import router as refunds_router
 from api.tables import router as tables_router
+from api.traces import router as traces_router
 
 __all__ = [
     "auth_router",
@@ -12,4 +13,5 @@ __all__ = [
     "products_router",
     "refunds_router",
     "tables_router",
+    "traces_router",
 ]

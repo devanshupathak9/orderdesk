@@ -1,4 +1,6 @@
 import os
+import time
+from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
 from uuid import uuid4
@@ -17,7 +19,18 @@ from schema import LoginUser, RegisterUser, TokenResponse, UserRead
 
 load_dotenv()
 
-SECRET_KEY = os.getenv("JWT_SECRET_KEY", "change-me-in-env")
+SECRET_KEY = os.getenv("JWT_SECRET_KEY", "").strip()
+if (
+    not SECRET_KEY
+    or SECRET_KEY in {"change-me-in-env", "replace-with-a-long-random-secret"}
+    or len(SECRET_KEY) < 32
+):
+    # Never sign tokens with a guessable default. A random per-process key means tokens
+    # stop working on restart, which is far better than forgeable tokens.
+    import secrets as _secrets
+
+    SECRET_KEY = _secrets.token_urlsafe(48)
+    print("WARNING: JWT_SECRET_KEY missing/weak in backend/.env; using a random key for this run.")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "60"))
 
@@ -99,8 +112,23 @@ async def register(payload: RegisterUser, db: DBSession):
     return user
 
 
+LOGIN_ATTEMPTS_PER_MINUTE = 10
+_login_hits: dict[str, deque] = defaultdict(deque)
+
+
+def _throttle_login(email: str) -> None:
+    now = time.monotonic()
+    hits = _login_hits[email.lower()]
+    while hits and now - hits[0] > 60:
+        hits.popleft()
+    if len(hits) >= LOGIN_ATTEMPTS_PER_MINUTE:
+        raise HTTPException(status_code=429, detail="Too many login attempts. Try again in a minute.")
+    hits.append(now)
+
+
 @router.post("/login", response_model=TokenResponse)
 async def login(payload: LoginUser, db: DBSession):
+    _throttle_login(payload.email)
     result = await db.execute(select(User).where(User.email == payload.email))
     user = result.scalar_one_or_none()
     if not user or not verify_password(payload.password, user.password_hash):

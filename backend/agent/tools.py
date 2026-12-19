@@ -12,13 +12,19 @@ from tavily import TavilyClient
 from agent.guardrails import (
     build_read_queryrail,
     build_write_queryrail,
+    neutralize_untrusted,
     sanitize_search_query,
     sanitize_web_snippet,
 )
+from database import readonly_session
 from models import Order, Payment, Product, RefundRequest
+from refund_logic import evaluate_refund_eligibility, execute_refund_request
 
 AUTO_REFUND_LIMIT_INR = int(os.getenv("AUTO_REFUND_LIMIT_INR", "2000"))
 DEFAULT_RETURN_WINDOW_DAYS = int(os.getenv("RETURN_WINDOW_DAYS", "14"))
+
+
+UNTRUSTED_TEXT_COLUMNS = {"reason", "name", "transaction_ref"}
 
 
 def _detect_sql_dialect(db: AsyncSession) -> str:
@@ -102,9 +108,14 @@ async def get_order_details(
 
     order, product = row
     pay_res = await db.execute(
-        select(Payment).where(Payment.order_id == order.id, Payment.user_id == user_id)
+        select(Payment)
+        .where(Payment.order_id == order.id, Payment.user_id == user_id)
+        .order_by(Payment.id.asc())
     )
-    payment = pay_res.scalar_one_or_none()
+    payments = pay_res.scalars().all()
+    total_debited = sum(
+        p.amount for p in payments if p.amount_debited and p.payment_status in ("paid", "failed")
+    )
 
     refund_res = await db.execute(
         select(RefundRequest)
@@ -121,21 +132,24 @@ async def get_order_details(
         "order_status": order.order_status,
         "delivered_at": _iso(order.delivered_at),
         "return_window_days": product.return_window_days,
-        "payment": (
+        "total_debited_inr": total_debited,
+        "payments": [
             {
-                "amount_inr": payment.amount,
-                "method": payment.payment_method,
-                "status": payment.payment_status,
-                "transaction_ref": payment.transaction_ref,
+                "payment_id": p.id,
+                "amount_inr": p.amount,
+                "method": p.payment_method,
+                "status": p.payment_status,
+                "amount_debited": p.amount_debited,
+                "transaction_ref": p.transaction_ref,
             }
-            if payment
-            else None
-        ),
+            for p in payments
+        ],
         "refund_requests": [
             {
                 "refund_id": r.id,
                 "amount_inr": r.amount,
-                "reason": r.reason,
+                "refund_type": r.refund_type,
+                "reason": neutralize_untrusted(r.reason),
                 "status": r.status,
                 "created_at": _iso(r.created_at),
             }
@@ -147,7 +161,12 @@ async def get_order_details(
 async def query_my_data(
     db: AsyncSession, user_id: int, sql: str = "", **_kwargs: Any
 ) -> dict[str, Any]:
-    """Validate LLM-generated SELECT SQL via QueryRail and execute only the rewritten SQL."""
+    """Validate model-written SQL with QueryRail, then run it as the read-only DB role.
+
+    Two independent layers: QueryRail rewrites/blocks at the AST level, and the query itself
+    runs as `orderdesk_readonly` (read-only transaction, 4 tables, row-level security pinned to
+    this customer, 3 s timeout). Even a QueryRail bypass cannot write or read another customer.
+    """
     dialect = _detect_sql_dialect(db)
     guard = build_read_queryrail(dialect=dialect)
     result = guard.validate(sql or "", scope={"user_id": int(user_id)})
@@ -155,104 +174,41 @@ async def query_my_data(
     if not result.allowed or not result.sql:
         return {
             "allowed": False,
-            "action": result.action,
             "codes": result.codes,
-            "violations": result.summary(),
+            "message": "That query is not permitted. Use the dedicated order/refund tools instead.",
         }
 
     try:
-        exec_res = await db.execute(text(result.sql))
-        cols = list(exec_res.keys())
-        rows = [
-            {col: _serialize_cell(val) for col, val in zip(cols, row)}
-            for row in exec_res.fetchall()
-        ]
-    except Exception as exc:
-        await db.rollback()
-        return {
-            "allowed": False,
-            "executed_sql": result.sql,
-            "error": f"SQL execution error: {exc}",
-        }
+        async with readonly_session(user_id) as ro_db:
+            exec_res = await ro_db.execute(text(result.sql))
+            cols = list(exec_res.keys())
+            raw_rows = exec_res.fetchall()
+    except Exception:
+        # Never echo database errors or the rewritten SQL back to the model.
+        return {"allowed": False, "message": "The query could not be run."}
 
-    return {
-        "allowed": True,
-        "action": result.action,
-        "executed_sql": result.sql,
-        "row_count": len(rows),
-        "rows": rows,
-    }
+    rows = [
+        {
+            col: (
+                neutralize_untrusted(val, max_len=200)
+                if isinstance(val, str) and col in UNTRUSTED_TEXT_COLUMNS
+                else _serialize_cell(val)
+            )
+            for col, val in zip(cols, row)
+        }
+        for row in raw_rows
+    ]
+
+    return {"allowed": True, "row_count": len(rows), "rows": rows}
 
 
 async def check_refund_eligibility(
-    db: AsyncSession, user_id: int, order_id: int, **_kwargs: Any
+    db: AsyncSession, user_id: int, order_id: int, reason: str = "", **_kwargs: Any
 ) -> dict[str, Any]:
     """Check deterministic refund eligibility rules for an order owned by user_id."""
-    res = await db.execute(
-        select(Order, Product)
-        .join(Product, Order.product_id == Product.id)
-        .where(Order.id == int(order_id), Order.user_id == user_id)
+    return await evaluate_refund_eligibility(
+        db=db, user_id=user_id, order_id=order_id, reason=reason
     )
-    row = res.first()
-    if not row:
-        return {"eligible": False, "reason": f"Order #{order_id} not found for your account."}
-
-    order, product = row
-    if order.order_status != "delivered" or order.delivered_at is None:
-        return {
-            "order_id": order.id,
-            "eligible": False,
-            "outcome": "not_delivered",
-            "reason": f"Order #{order.id} is currently '{order.order_status}'. Only delivered orders can be refunded.",
-        }
-
-    existing_res = await db.execute(
-        select(RefundRequest).where(
-            RefundRequest.order_id == order.id,
-            RefundRequest.user_id == user_id,
-            RefundRequest.status.in_(["auto_approved", "pending_approval"]),
-        )
-    )
-    existing = existing_res.scalar_one_or_none()
-    if existing:
-        return {
-            "order_id": order.id,
-            "eligible": False,
-            "outcome": "already_requested",
-            "existing_status": existing.status,
-            "reason": f"A refund request (#{existing.id}) already exists with status '{existing.status}'.",
-        }
-
-    days_since = _days_since(order.delivered_at)
-    window = product.return_window_days or DEFAULT_RETURN_WINDOW_DAYS
-    if days_since > window:
-        return {
-            "order_id": order.id,
-            "eligible": False,
-            "outcome": "rejected_window_expired",
-            "days_since_delivery": days_since,
-            "return_window_days": window,
-            "reason": f"Delivered {days_since} days ago, which exceeds the {window}-day return window.",
-        }
-
-    if order.total_amount <= AUTO_REFUND_LIMIT_INR:
-        return {
-            "order_id": order.id,
-            "eligible": True,
-            "expected_status": "auto_approved",
-            "amount_inr": order.total_amount,
-            "days_since_delivery": days_since,
-            "reason": f"Eligible for instant auto-approval (₹{order.total_amount} ≤ ₹{AUTO_REFUND_LIMIT_INR} within {window} days).",
-        }
-
-    return {
-        "order_id": order.id,
-        "eligible": True,
-        "expected_status": "pending_approval",
-        "amount_inr": order.total_amount,
-        "days_since_delivery": days_since,
-        "reason": f"Eligible for return, but ₹{order.total_amount} exceeds ₹{AUTO_REFUND_LIMIT_INR} so it requires Finance approval.",
-    }
 
 
 def _validate_write_with_queryrail(
@@ -261,132 +217,52 @@ def _validate_write_with_queryrail(
     order_id: int,
     amount: int,
     reason: str,
+    refund_type: str,
     refund_status: str,
-    payment_id: int | None = None,
+    payment_ids: list[int] | None = None,
 ) -> None:
     """Defense-in-depth AST check via QueryRail before writing refund/payment changes."""
     write_guard = build_write_queryrail(dialect=_detect_sql_dialect(db))
     safe_reason = reason.replace("'", "''")[:500]
     insert_sql = (
-        f"INSERT INTO refund_requests (order_id, user_id, amount, reason, status) "
-        f"VALUES ({int(order_id)}, {int(user_id)}, {int(amount)}, '{safe_reason}', '{refund_status}')"
+        f"INSERT INTO refund_requests (order_id, user_id, amount, reason, refund_type, status) "
+        f"VALUES ({int(order_id)}, {int(user_id)}, {int(amount)}, '{safe_reason}', '{refund_type}', '{refund_status}')"
     )
     ins_res = write_guard.validate(insert_sql, scope={"user_id": int(user_id)})
     if not ins_res.allowed:
         raise ValueError(f"QueryRail blocked refund insert: {ins_res.summary()}")
 
-    if refund_status == "auto_approved" and payment_id is not None:
-        upd_sql = (
-            f"UPDATE payments SET payment_status = 'refunded' "
-            f"WHERE id = {int(payment_id)} AND user_id = {int(user_id)}"
-        )
-        upd_res = write_guard.validate(upd_sql, scope={"user_id": int(user_id)})
-        if not upd_res.allowed:
-            raise ValueError(f"QueryRail blocked payment update: {upd_res.summary()}")
+    if refund_status == "auto_approved" and payment_ids:
+        for pid in payment_ids:
+            upd_sql = (
+                f"UPDATE payments SET payment_status = 'refunded' "
+                f"WHERE id = {int(pid)} AND user_id = {int(user_id)}"
+            )
+            upd_res = write_guard.validate(upd_sql, scope={"user_id": int(user_id)})
+            if not upd_res.allowed:
+                raise ValueError(f"QueryRail blocked payment update: {upd_res.summary()}")
 
 
 async def submit_refund_request(
     db: AsyncSession,
     user_id: int,
     order_id: int,
-    reason: str,
-    user_confirmed: bool = False,
-    user_query: str = "",
+    reason: str = "",
+    session_id: str = "",
     **_kwargs: Any,
 ) -> dict[str, Any]:
-    """Create a refund request while enforcing ownership, policy caps, QueryRail check, and confirmation."""
-    confirm_words = ("confirm", "yes", "proceed", "go ahead", "submit", "approve it", "do it")
-    has_user_confirmation = bool(user_confirmed) and any(
-        w in user_query.lower() for w in confirm_words
+    """Stage a refund for the customer's confirmation. This tool NEVER writes a refund.
+
+    The refund is executed by the server (agent/confirmation.py) only when the customer's
+    next message is a plain 'yes'. Any `user_confirmed` flag from the model is ignored.
+    """
+    from agent.confirmation import stage_refund  # local import: avoid cycle
+
+    if not session_id:
+        return {"status": "error", "submitted": False, "message": "No active chat session."}
+    return await stage_refund(
+        db=db, user_id=user_id, session_id=session_id, order_id=int(order_id), reason=reason
     )
-    if not has_user_confirmation:
-        eligibility = await check_refund_eligibility(db=db, user_id=user_id, order_id=order_id)
-        return {
-            "status": "confirmation_required",
-            "eligibility": eligibility,
-            "message": (
-                f"Confirmation required before submitting a refund for Order #{order_id}. "
-                "Ask the user to reply with explicit confirmation (e.g. 'Yes, confirm refund')."
-            ),
-        }
-
-    eligibility = await check_refund_eligibility(db=db, user_id=user_id, order_id=order_id)
-    if not eligibility.get("eligible"):
-        if eligibility.get("outcome") == "rejected_window_expired":
-            order_res = await db.execute(
-                select(Order).where(Order.id == int(order_id), Order.user_id == user_id)
-            )
-            order = order_res.scalar_one()
-            _validate_write_with_queryrail(
-                db=db,
-                user_id=user_id,
-                order_id=order.id,
-                amount=order.total_amount,
-                reason=reason,
-                refund_status="rejected",
-            )
-            refund = RefundRequest(
-                order_id=order.id,
-                user_id=user_id,
-                amount=order.total_amount,
-                reason=reason[:500],
-                status="rejected",
-            )
-            db.add(refund)
-            await db.commit()
-            await db.refresh(refund)
-            return {
-                "refund_id": refund.id,
-                "order_id": refund.order_id,
-                "status": refund.status,
-                "amount_inr": refund.amount,
-                "reason": eligibility["reason"],
-            }
-        return {"status": "denied", **eligibility}
-
-    order_res = await db.execute(
-        select(Order).where(Order.id == int(order_id), Order.user_id == user_id)
-    )
-    order = order_res.scalar_one()
-    refund_status = eligibility["expected_status"]
-
-    payment = None
-    if refund_status == "auto_approved":
-        pay_res = await db.execute(
-            select(Payment).where(Payment.order_id == order.id, Payment.user_id == user_id)
-        )
-        payment = pay_res.scalar_one_or_none()
-
-    _validate_write_with_queryrail(
-        db=db,
-        user_id=user_id,
-        order_id=order.id,
-        amount=order.total_amount,
-        reason=reason,
-        refund_status=refund_status,
-        payment_id=payment.id if payment else None,
-    )
-
-    refund = RefundRequest(
-        order_id=order.id,
-        user_id=user_id,
-        amount=order.total_amount,
-        reason=reason[:500],
-        status=refund_status,
-    )
-    db.add(refund)
-    if payment is not None:
-        payment.payment_status = "refunded"
-
-    await db.commit()
-    await db.refresh(refund)
-    return {
-        "refund_id": refund.id,
-        "order_id": refund.order_id,
-        "amount_inr": refund.amount,
-        "status": refund.status,
-        "message": f"Refund request #{refund.id} recorded with status '{refund.status}'.",
-    }
 
 
 async def search_public_info(query: str = "", **_kwargs: Any) -> dict[str, Any]:
@@ -472,11 +348,11 @@ TOOL_DESCRIPTIONS = """Available tools (user_id is automatically bound from auth
 2. get_my_orders() -> List all orders belonging to the signed-in customer.
 3. get_order_details(order_id: int) -> Get details, payment status, and existing refunds for one order.
 4. check_refund_eligibility(order_id: int) -> Check if an order qualifies for auto_approved, pending_approval, or is rejected.
-5. submit_refund_request(order_id: int, reason: str, user_confirmed: bool) -> Submit a refund request ONLY after explicit user confirmation.
+5. submit_refund_request(order_id: int, reason: str) -> Stage a refund the customer asked for. It does NOT submit anything: the server asks the customer to reply 'yes' and files it itself. Call it when the customer asks to refund/cancel a specific eligible order.
 6. query_my_data(sql: str) -> Run a QueryRail-protected SELECT query (no SELECT *, max LIMIT 50) over:
    - products(id, name, price, quantity, return_window_days, created_at)
    - orders(id, user_id, product_id, quantity, total_amount, order_status, delivered_at, created_at)
-   - payments(id, order_id, user_id, amount, payment_method, payment_status, transaction_ref, created_at)
-   - refund_requests(id, order_id, user_id, amount, reason, status, created_at)
+   - payments(id, order_id, user_id, amount, payment_method, payment_status, amount_debited, transaction_ref, created_at)
+   - refund_requests(id, order_id, user_id, amount, reason, refund_type, status, created_at)
    Use explicit columns (never SELECT *), and rely on QueryRail to enforce user_id scoping.
-7. search_public_info(query: str) -> Search public web for product troubleshooting, warranty terms, or carrier delays."""
+7. search_public_info(query: str) -> Search the public web ONLY for troubleshooting, warranty, recall or courier-delay info about a product in our catalog. Use the product name + topic only; never include customer names, emails, order IDs or transaction refs."""

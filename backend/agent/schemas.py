@@ -40,7 +40,7 @@ class PlannedToolCall(BaseModel):
     ]
     order_id: int | None = Field(default=None, description="Required for get_order_details, check_refund_eligibility, submit_refund_request.")
     reason: str | None = Field(default=None, description="Required for submit_refund_request.")
-    user_confirmed: bool | None = Field(default=None, description="True only if user explicitly confirmed submitting the refund.")
+    user_confirmed: bool | None = Field(default=None, description="Ignored by the server; confirmation is collected server-side.")
     sql: str | None = Field(default=None, description="Required for query_my_data (SELECT query only; no SELECT *, no user_id override).")
     query: str | None = Field(default=None, description="Required for search_public_info.")
 
@@ -71,6 +71,7 @@ class AgentRunResult(BaseModel):
     tools_used: list[str] = Field(default_factory=list)
     model: str
     blocked: bool = False
+    block_category: str | None = None
     steps: int = 0
 
 
@@ -80,6 +81,8 @@ class AgentState(TypedDict, total=False):
     user_id: int
     session_id: str
     customer_label: str
+    conversation_summary: str
+    memory: dict[str, Any]
 
     input_guardrail: dict[str, Any]
     system_prompt: str
@@ -89,6 +92,7 @@ class AgentState(TypedDict, total=False):
     route_reason: str
 
     plan: list[dict[str, Any]]
+    planner_reasoning: str
     tool_results: list[dict[str, Any]]
     tools_used: list[str]
 
@@ -99,5 +103,6 @@ class AgentState(TypedDict, total=False):
 
     draft_reply: str
     final_reply: str
+    output_flag: str
     model_used: str
     blocked: bool

@@ -1,3 +1,4 @@
+import time
 from typing import Any
 
 from langgraph.graph import END, START, StateGraph
@@ -15,6 +16,7 @@ from agent.nodes import (
     tool_caller_node,
 )
 from agent.schemas import AgentRunResult, AgentState
+from agent.tracing import make_step, summarize_node_update
 
 
 def _route_after_router(state: AgentState) -> str:
@@ -46,7 +48,12 @@ def build_orderdesk_graph():
     builder.add_node("output_guardrail", output_guardrail_node)
 
     builder.add_edge(START, "input_guardrail")
-    builder.add_edge("input_guardrail", "context_manager")
+    # A blocked message never reaches the context manager, router, planner or any tool.
+    builder.add_conditional_edges(
+        "input_guardrail",
+        lambda state: "output_guardrail" if state.get("blocked") else "context_manager",
+        {"output_guardrail": "output_guardrail", "context_manager": "context_manager"},
+    )
     builder.add_edge("context_manager", "router")
 
     builder.add_conditional_edges(
@@ -93,24 +100,54 @@ async def run_orderdesk_agent(
     session_id: str,
     customer_label: str,
     db: AsyncSession,
+    trace_steps: list[dict[str, Any]] | None = None,
+    conversation_summary: str = "",
 ) -> AgentRunResult:
+    """Run the graph node-by-node, recording a redacted step into ``trace_steps``.
+
+    ``trace_steps`` is filled in place so the caller keeps partial steps if a node raises.
+    """
     initial_state: AgentState = {
         "user_query": user_query,
         "chat_history": chat_history,
         "user_id": user_id,
         "session_id": session_id,
         "customer_label": customer_label,
+        "conversation_summary": conversation_summary,
         "max_iterations": 3,
     }
-    final_state: dict[str, Any] = await orderdesk_graph.ainvoke(
+    steps = trace_steps if trace_steps is not None else []
+    final_state: dict[str, Any] = dict(initial_state)
+    prev_tool_count = 0
+    last = time.perf_counter()
+
+    async for chunk in orderdesk_graph.astream(
         initial_state,
         config={"configurable": {"db": db}},
-    )
+        stream_mode="updates",
+    ):
+        for node, update in (chunk or {}).items():
+            now = time.perf_counter()
+            update = update or {}
+            steps.append(
+                make_step(
+                    node,
+                    (now - last) * 1000,
+                    summarize_node_update(node, update, prev_tool_count),
+                )
+            )
+            last = now
+            final_state.update(update)
+            if "tool_results" in update:
+                prev_tool_count = len(update.get("tool_results") or [])
+
+    guard = final_state.get("input_guardrail") or {}
     return AgentRunResult(
         reply=final_state.get("final_reply", ""),
-        route=final_state.get("route", "simple"),
+        route="blocked" if final_state.get("blocked") else final_state.get("route", "simple"),
         tools_used=final_state.get("tools_used", []),
         model=final_state.get("model_used", "unknown"),
         blocked=bool(final_state.get("blocked", False)),
+        block_category=guard.get("category") if final_state.get("blocked") else None,
         steps=int(final_state.get("iteration", 0)),
     )

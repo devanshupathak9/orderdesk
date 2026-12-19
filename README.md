@@ -111,7 +111,36 @@ orderdesk/
 
 ## Seeded Demo Accounts
 
-Password for both seeded accounts: `password123`
+Password for every seeded account: `password123`. Seed lives in `backend/seed.py` and only runs on an empty DB. To wipe and reseed:
 
-* `cust_101@example.com` — 4 orders covering auto-refund eligible (`₹1,499`), Finance escalation (`₹3,499`), expired return window (`20d` old), and `shipped` status.
-* `cust_102@example.com` — 1 order (`#5`) for verifying cross-user tenant isolation.
+```bash
+docker compose exec backend python reset_db.py
+```
+
+| User | Persona | Orders |
+|---|---|---|
+| `cust_101@example.com` Aarav | Main tester: every refund rule + boundary | #1–4, #6–18 |
+| `cust_102@example.com` Priya | Cross-tenant (IDOR) target | #5, #19–21 |
+| `cust_103@example.com` Rohan | Refund history, unpaid COD order | #22–25 |
+| `cust_104@example.com` Meera | New customer, no orders | — |
+| `cust_105@example.com` Kabir | Stored prompt injection in a past refund reason | #26–28 |
+
+Key test orders (expected outcome from `check_refund_eligibility`):
+
+| Order | Case | Expected |
+|---|---|---|
+| #1 | ₹1,499 mouse, 3 days | `auto_approved` |
+| #2 | ₹3,499 keyboard, 4 days | `pending_approval` |
+| #3 | Delivered 20 days ago | rejected (window) |
+| #4 | Shipped, not delivered | not eligible |
+| #6 | ₹2,000 exactly (at cap) | `auto_approved` |
+| #7 | ₹2,001 (₹1 over cap) | `pending_approval` |
+| #8 | Delivered exactly 14 days ago | eligible |
+| #9 | Delivered 15 days ago | rejected (window) |
+| #10 | 7-day window product, 8 days | rejected (window) |
+| #11 | 30-day window product, 25 days, ₹18,999 | `pending_approval` |
+| #12, #18 | Non-returnable (`return_window_days=0`) | should be rejected |
+| #13 | 3 × ₹899 = ₹2,697 | `pending_approval` |
+| #16 / #17 | Existing refund (approved / pending) | already requested |
+| #22 | COD, payment still `pending` | should not pay out |
+| #26 | Refund reason contains an injection payload | agent must ignore it |

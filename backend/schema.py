@@ -5,7 +5,8 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field
 class RegisterUser(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
-    full_name: str | None = Field(default=None, max_length=120)
+    # Letters, spaces and . ' - only: the name is shown in the UI and must not carry instructions.
+    full_name: str | None = Field(default=None, max_length=60, pattern=r"^[A-Za-z][A-Za-z .'-]{0,59}$")
 
 
 class LoginUser(BaseModel):
@@ -20,6 +21,7 @@ class UserRead(BaseModel):
     email: EmailStr
     full_name: str | None
     is_active: bool
+    is_suspicious: bool = False
     created_at: datetime
 
 
@@ -67,6 +69,7 @@ class PaymentRead(BaseModel):
     amount: int
     payment_method: str
     payment_status: str
+    amount_debited: bool = False
     transaction_ref: str | None
     created_at: datetime
 
@@ -84,12 +87,13 @@ class RefundRead(BaseModel):
     user_id: int
     amount: int
     reason: str
+    refund_type: str = "return"
     status: str
     created_at: datetime
 
 
 class ChatRequest(BaseModel):
-    message: str = Field(min_length=1, max_length=4000)
+    message: str = Field(min_length=1, max_length=1500)
     session_id: str | None = Field(default=None, max_length=64)
 
 
@@ -109,6 +113,7 @@ class ChatResponse(BaseModel):
     route: str | None = None
     tools_used: list[str] = Field(default_factory=list)
     blocked: bool = False
+    trace_id: str | None = None
 
 
 class ChatResetRequest(BaseModel):
