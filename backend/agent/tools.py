@@ -473,6 +473,7 @@ async def submit_refund_request(
     order_id: int,
     reason: str = "",
     session_id: str = "",
+    user_query: str = "",
     **_kwargs: Any,
 ) -> dict[str, Any]:
     """Stage a refund for the customer's confirmation. This tool NEVER writes a refund.
@@ -484,6 +485,38 @@ async def submit_refund_request(
 
     if not session_id:
         return {"status": "error", "submitted": False, "message": "No active chat session."}
+
+    # Deterministic: only stage a refund for an order the CUSTOMER named (this message or a
+    # recent one in this chat). Stops the model from picking an order on its own.
+    oid = int(order_id)
+    pat = re.compile(rf"(?<!\d){oid}(?!\d)")
+    mentioned = bool(pat.search(user_query or ""))
+    if not mentioned:
+        from models import ChatMessage  # local import
+
+        recent = (
+            await db.execute(
+                select(ChatMessage.content)
+                .where(
+                    ChatMessage.user_id == user_id,
+                    ChatMessage.session_id == session_id,
+                    ChatMessage.role == "user",
+                    ChatMessage.blocked.is_(False),
+                )
+                .order_by(ChatMessage.id.desc())
+                .limit(6)
+            )
+        ).scalars().all()
+        mentioned = any(pat.search(t or "") for t in recent)
+    if not mentioned:
+        return {
+            "status": "order_not_specified",
+            "submitted": False,
+            "message": (
+                "The customer has not named this order. Do not propose a refund for it; ask the "
+                "customer which order number they want refunded."
+            ),
+        }
     return await stage_refund(
         db=db, user_id=user_id, session_id=session_id, order_id=int(order_id), reason=reason
     )

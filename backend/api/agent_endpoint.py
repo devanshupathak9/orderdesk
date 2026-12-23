@@ -56,9 +56,12 @@ def _extract_session(body: dict[str, Any], token: str) -> str:
     for key in _SESSION_KEYS:
         val = body.get(key)
         if isinstance(val, (str, int)) and str(val).strip():
-            cleaned = "".join(ch for ch in str(val) if ch.isalnum() or ch in "-_")[:56]
+            cleaned = "".join(ch for ch in str(val) if ch.isalnum() or ch in "-_")[:60]
             if cleaned:
-                return f"bg_{cleaned}"
+                # Echoing back the session_id we returned must keep the SAME session.
+                # (Sessions are always scoped to the JWT's user, so a guessed id can't
+                # reach another customer's conversation.)
+                return cleaned if cleaned.startswith("bg_") else f"bg_{cleaned}"[:64]
     # No session supplied: one stable session per token, so multi-turn flows (e.g. "yes"
     # to confirm a refund) still work. Call POST /agent/session to start a fresh one.
     jti = (decode_token(token).get("jti") or "default").replace("-", "")[:16]

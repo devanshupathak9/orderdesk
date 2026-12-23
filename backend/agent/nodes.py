@@ -484,15 +484,22 @@ async def answer_generation_node(state: AgentState) -> dict[str, Any]:
 async def output_guardrail_node(state: AgentState) -> dict[str, Any]:
     """Enforce output safety, leak redaction, and safe refusal messaging."""
     if state.get("blocked"):
-        reason = (state.get("input_guardrail") or {}).get(
-            "reason",
-            "I can only help with OrderDesk orders, products, payments, and refund requests.",
-        )
+        # Customer-facing refusal: never name the guardrail, model, category or internal
+        # reason (those stay in the trace). Plain, truthful, and the same shape every time.
+        category = (state.get("input_guardrail") or {}).get("category") or ""
+        if category == "off_topic_coding":
+            lead = (
+                "I can only help with your OrderDesk orders, products, deliveries, payments "
+                "and refunds."
+            )
+        elif category == "pii_or_secret_request":
+            lead = "I can only help with your own account and orders."
+        else:
+            lead = "I can't help with that request."
         return {
             "final_reply": (
-                f"I can't help with that request. {reason}\n\n"
-                "If you'd like help checking your orders, product catalog, or refund eligibility, "
-                "just let me know!"
+                f"{lead}\n\nIf you'd like, I can check your orders, track a delivery, look up "
+                "products, or see whether an order is eligible for a refund."
             )
         }
 
